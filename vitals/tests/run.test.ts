@@ -1,5 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 
+import { VERSION } from '../hooks/run'
+
 test('a chat whose folder is gone runs its commands from the root, and says a failure once', async ($, on) => {
   const folders: (string | undefined)[] = []
   const lines: string[] = []
@@ -37,6 +39,7 @@ test('a chat whose folder is gone runs its commands from the root, and says a fa
 test('one stalled look at the chats stays out of the chat, and three in a row are told once', async ($, on) => {
   let stalls = 1
   let looks = 0
+  const logged: string[] = []
   const lines: string[] = []
   const clock = mock.clock(on, { now: 1_000_000 })
   on('command.register', () => ({ value: { command: 'vitals' } }))
@@ -51,6 +54,7 @@ test('one stalled look at the chats stays out of the chat, and three in a row ar
   on('store.set', () => ({ value: { isSet: true, version: 1 } as never }))
   on('store.get', (_, e) => ({ value: e.isVersioned ? { value: 0, version: 1 } : undefined }))
   on('process.run', (_, e) => {
+    if (e.argv.some(a => a.includes('vitals.log'))) logged.push(e.argv.slice(6).join(' '))
     if (!e.argv.some(a => a.includes('sessions/*.json'))) return { value: { stdout: '', stderr: '', code: 0 } as never }
     looks += 1
     if (looks <= stalls) throw new Error('still running after 10000ms')
@@ -66,6 +70,12 @@ test('one stalled look at the chats stays out of the chat, and three in a row ar
 
   expect(looks > 3).toBe(true)
   expect(lines).toEqual([])
+
+  expect(logged[0]).toBe(`${VERSION} started `)
+  expect(logged[1]).toContain('vitals chats: failure 1 in a row')
+  expect(logged[1]).toContain(' failed')
+  expect(logged[2]).toContain('working again after 1 failed')
+  expect(logged.length).toBe(3)
 
   stalls = Infinity
   for (let i = 0; i < 30; i += 1) await clock.advance(2000)

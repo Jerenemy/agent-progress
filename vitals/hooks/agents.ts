@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentRow, Chat, Counted, Open, View } from '../types'
 import { CHATS_SCRIPT, doing, modelName, parseChats } from './chats'
-import { attempt, complain, run } from './run'
+import { attempt, complain, record, run } from './run'
 import { TOKENS_SCRIPT, parseTokens } from './tokens'
 import { DAY, compact, count, finish, merge, newChat, running, span, spendOf, tokens, total } from './track'
 
@@ -95,7 +95,7 @@ const home = async ($: EngineInterface) => (await $.session.info()).transcriptPa
 
 async function readChats($: EngineInterface, now: number) {
   openAt = now
-  const ran = await run($, ['/bin/bash', '-c', CHATS_SCRIPT, 'bash', await home($)], 10_000)
+  const ran = await run($, ['/bin/bash', '-c', CHATS_SCRIPT, 'bash', await home($), await $.session.id()], 10_000)
   open = parseChats(ran.stdout, now)
 }
 
@@ -186,6 +186,7 @@ async function poll($: EngineInterface, isFinal = false, ending?: Ending) {
 export const figures = (rows: AgentRow[]) => `${compact(tokens(total(rows)))} tokens`
 
 export async function startAgents($: EngineInterface) {
+  await record($, 'started')
   await poll($)
   $.clock.every(POLL_MS, () => {
     if (polling === undefined) void poll($)

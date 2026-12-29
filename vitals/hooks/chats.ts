@@ -5,10 +5,18 @@ import { newChat } from './track'
  * Claude Code's own record of every live chat, and of each subagent that has not
  * finished. Nothing here depends on what the other chats have loaded: a chat in
  * the middle of a long turn may be running an old version of this mod, or none.
+ *
+ * It notes when it began and ended, and where it was if it is stopped, in a
+ * small file of this chat's: the log of a stalled look tells it.
  */
 export const CHATS_SCRIPT = `
+trace="\${TMPDIR:-/tmp}/vitals-look-$2"
+step='opening the folder'
+printf 'began' >"$trace"
+trap 'printf ", stopped after %ss while %s" "$SECONDS" "$step" >>"$trace"; exit 1' TERM
 cd "$1" || exit 1
 for f in sessions/*.json; do
+  step="reading $f"
   [ -f "$f" ] || continue
   pid=\${f##*/}
   kill -0 "\${pid%.json}" 2>/dev/null || continue
@@ -19,6 +27,7 @@ for f in sessions/*.json; do
   id=\${id%%'"'*}
   [ -n "$id" ] || continue
   printf 'C\\t%s\\n' "$j"
+  step="looking for subagents of $f"
   for m in projects/*/"$id"/subagents/*.meta.json; do
     [ -f "$m" ] || continue
     k=$(<"$m")
@@ -29,6 +38,7 @@ for f in sessions/*.json; do
     printf 'A\\t%s\\t%s\\t%s\\n' "\${a%.meta.json}" "$(stat -f '%B %m' "$log")" "\${k//[$'\\n\\t']/ }"
   done
 done
+printf ', ended after %ss' "$SECONDS" >>"$trace"
 `
 
 /** A subagent silent for this long ended without saying so. */
