@@ -1,7 +1,8 @@
 import type { ElementTable, RenderElement } from 'claude-code'
 
-import type { AgentRow, Chat, View } from '../types'
+import type { AgentRow, Chat, From, List, View } from '../types'
 import { chatState, how } from './agents'
+import { isSide, plainTitle } from './chats'
 import { FILL_WIDTH, SHADES, dotSvg, iconSvg, lineSvg, markSvg, stackSvg } from './meter'
 import type { Mark } from './meter'
 import { canStop } from './stop'
@@ -44,7 +45,9 @@ export type Go = { chat: (host: string) => Promise<void>; agents: () => Promise<
  */
 export type Place = { isPane?: boolean }
 
-type Listing = { most?: number; from?: number; move?: (by: number) => Promise<void>; isDetailed?: boolean }
+/** `most`: how many lines each list shows at once; all of them where it says nothing. */
+type Listing = { most?: From; from?: From; move?: (list: List, by: number) => Promise<void>; isDetailed?: boolean }
+const LISTS: Record<List, string> = { agents: 'subagents', main: 'main chats', side: 'side chats' }
 
 /** Where a window of `most` rows starts, kept within the list. */
 export const firstRow = (from: number, length: number, most: number) => Math.max(0, Math.min(from, length - most))
@@ -130,8 +133,21 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
     )
   }
 
-  /** One bar a chat, the busy ones first. */
-  const chats = (v: View, most: number): RenderElement => {
+  /** Which lines of a longer list are on screen, and the arrows that move it. */
+  const mover = (list: List, start: number, most: number, length: number, move: Listing['move']): RenderElement | null =>
+    length <= most || move === undefined ? null : (
+      <Box key={`scroll-${list}`} alignItems="center" gap="md">
+        <Box flexGrow={1} width={1}><Text dimColor size="caption" tabular>{`${start + 1}–${start + most} of ${length}`}</Text></Box>
+        {([['up', 'expand', -most, start > 0], ['down', 'collapse', most, start + most < length]] as const).map(([way, icon, by, canMove]) => (
+          <Button key={`${list}-${way}`} plain label={`Scroll ${LISTS[list]} ${way}`} onPress={() => move(list, by)}>
+            <Svg source={iconSvg(icon, 'ok', canMove ? 1 : 0.3)} alt="" width={18} height={18} />
+          </Button>
+        ))}
+      </Box>
+    )
+
+  /** One bar a chat, the busy ones first; side chats (/btw) under a heading of their own. */
+  const chats = (v: View, { most = {}, from = {}, move }: Listing): RenderElement => {
     const all = v.chats.map(c => {
       const n = v.tokens[c.id]
       const all = n === undefined ? undefined : add(n.own, n.agents)
@@ -140,13 +156,21 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
     const isActive = (c: Chat) => c.isWorking || c.isWaiting || running(c).length > 0
     all.sort((a, b) => Number(isActive(b.c)) - Number(isActive(a.c)) || b.total - a.total)
     const top = Math.max(1, ...all.map(x => x.total))
-    const name = (c: Chat) => (c.id === v.mine?.id ? 'This chat' : c.title || 'Untitled chat')
+    const name = (c: Chat) => (c.id === v.mine?.id ? 'This chat' : plainTitle(c))
     const about = (c: Chat, byAgents: number) => [
       name(c),
       chatState(c),
       ...(byAgents === 0 ? [] : [`${compact(byAgents)} by its subagents`]),
       ...running(c).slice(0, 4).map(a => a.task),
     ]
+    const groups = (['main', 'side'] as const).map(list => {
+      const rows = all.filter(x => isSide(x.c) === (list === 'side'))
+      const size = most[list] ?? Infinity
+      const start = firstRow(from[list] ?? 0, rows.length, size)
+
+      return { list, rows, size, start, shown: rows.slice(start, start + size) }
+    })
+    const hasSide = groups.some(g => g.list === 'side' && g.rows.length > 0)
     const idle = v.chats.filter(c => canStop(c, v.mine?.id))
     const stop = (key: string, label: string, words: string, which: Chat[]) => (
       <Button key={key} plain label={label} onPress={() => go.stop(which)}>
@@ -156,33 +180,39 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
     return (
       <Box key="list-chats" flexDirection="column" gap="xs">
         {head('chat', 'Chats', both(all.reduce((n, x) => n + x.total, 0), all.reduce((n, x) => n + x.usd, 0)))}
-        {hint(all.slice(0, most).map(({ c, agents }) => ({ key: c.id, more: about(c, agents) })))}
-        {all.slice(0, most).map(({ c, total, usd, agents }) =>
-          bar({
-            key: c.id, sign: markSvg(c.isWaiting ? 'waiting' : isActive(c) ? 'running' : 'idle'), name: name(c),
-            share: (total / top) * 100, color: INK, figure: amount(total), cost: money(usd),
-            ...(c.host === undefined || c.id === v.mine?.id ? {} : { onPress: () => go.chat(c.host ?? '') }),
-            more: about(c, agents),
-            ...(idle.length === 0 ? {} : { end: idle.includes(c) ? stop(`stop-${c.id}`, `Stop ${name(c)}`, 'Stop', [c]) : null }),
-          }),
+        {hint(groups.flatMap(g => g.shown).map(({ c, agents }) => ({ key: c.id, more: about(c, agents) })))}
+        {groups.map(({ list, rows, size, start, shown }) =>
+          rows.length === 0 ? null : (
+            <Box key={`chats-${list}`} flexDirection="column" gap="xs" {...(list === 'side' ? { marginTop: 'sm' as const } : {})}>
+              {hasSide ? <Text bold dimColor size="caption">{`${list === 'main' ? 'Main chats' : 'Side chats (/btw)'} · ${rows.length}`}</Text> : null}
+              {shown.map(({ c, total, usd, agents }) =>
+                bar({
+                  key: c.id, sign: markSvg(c.isWaiting ? 'waiting' : isActive(c) ? 'running' : 'idle'), name: name(c),
+                  share: (total / top) * 100, color: INK, figure: amount(total), cost: money(usd),
+                  ...(c.host === undefined || c.id === v.mine?.id ? {} : { onPress: () => go.chat(c.host ?? '') }),
+                  more: about(c, agents),
+                  ...(idle.length === 0 ? {} : { end: idle.includes(c) ? stop(`stop-${c.id}`, `Stop ${name(c)}`, 'Stop', [c]) : null }),
+                }),
+              )}
+              {mover(list, start, size, rows.length, move)}
+            </Box>
+          ),
         )}
-        {all.length > most || idle.length > 1 ? (
-          <Box justifyContent="space-between" gap="md">
-            <Text dimColor size="caption">{all.length > most ? `+${all.length - most}` : ''}</Text>
-            {idle.length > 1 ? stop('stop-idle', `Stop all ${idle.length} idle chats`, `Stop all ${idle.length} idle`, idle) : null}
-          </Box>
+        {idle.length > 1 ? (
+          <Box justifyContent="flex-end">{stop('stop-idle', `Stop all ${idle.length} idle chats`, `Stop all ${idle.length} idle`, idle)}</Box>
         ) : null}
       </Box>
     )
   }
 
-  /** One bar for each of this chat's subagents, the running ones first. With `move`, a window of `most` over all of them. */
-  const agents = (v: View, { most = Infinity, from = 0, move, isDetailed = false }: Listing): RenderElement => {
+  /** One bar for each of this chat's subagents, the running ones first. With `most`, a window over all of them. */
+  const agents = (v: View, { most = {}, from = {}, move, isDetailed = false }: Listing): RenderElement => {
     const rows = [...(v.mine?.agents ?? [])].sort(
       (a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.startedAt - a.startedAt,
     )
-    const start = firstRow(from, rows.length, most)
-    const window = rows.slice(start, start + most)
+    const size = most.agents ?? Infinity
+    const start = firstRow(from.agents ?? 0, rows.length, size)
+    const window = rows.slice(start, start + size)
     const top = Math.max(1, ...rows.map(a => tokens(spendOf(a))))
     const time = (a: AgentRow) => span((a.endedAt ?? v.now) - a.startedAt)
     const about = (a: AgentRow) => [a.task, `${said[a.status]} · ${time(a)}`, ...(a.status === 'running' ? [how(a)] : [])]
@@ -198,16 +228,7 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
             ...(isDetailed && a.status === 'running' ? { under: how(a) } : {}),
           }),
         )}
-        {rows.length > most && move !== undefined ? (
-          <Box key="scroll" alignItems="center" gap="md">
-            <Box flexGrow={1} width={1}><Text dimColor size="caption" tabular>{`${start + 1}–${start + window.length} of ${rows.length}`}</Text></Box>
-            {([['up', 'expand', -most, start > 0], ['down', 'collapse', most, start + most < rows.length]] as const).map(([way, icon, by, canMove]) => (
-              <Button key={`agents-${way}`} plain label={`Scroll subagents ${way}`} onPress={() => move(by)}>
-                <Svg source={iconSvg(icon, 'ok', canMove ? 1 : 0.3)} alt="" width={18} height={18} />
-              </Button>
-            ))}
-          </Box>
-        ) : null}
+        {mover('agents', start, size, rows.length, move)}
       </Box>
     )
   }

@@ -20,7 +20,7 @@ const CHATS = [
   { sessionId: 'term', name: 'In a terminal', status: 'idle', pid: 14 },
 ].map(c => `C\t${JSON.stringify(c)}\n`).join('')
 
-function world(on: On, agents: () => AgentInfo[] = () => []) {
+function world(on: On, agents: () => AgentInfo[] = () => [], chats = CHATS) {
   const clock = mock.clock(on, { now: 10_000 })
   const store = new Map<string, unknown>()
   const ran: string[][] = []
@@ -29,7 +29,7 @@ function world(on: On, agents: () => AgentInfo[] = () => []) {
   on('process.run', (_, e) => {
     const argv = [...(e as unknown as { argv: string[] }).argv]
     ran.push(argv)
-    return { value: { exitCode: 0, stderr: '', stdout: argv[2]?.includes('kill -INT') ? 'stopped\nstopped\n' : argv[2]?.includes('subagents/*.meta') ? CHATS : '' } } as never
+    return { value: { exitCode: 0, stderr: '', stdout: argv[2]?.includes('kill -INT') ? 'stopped\nstopped\n' : argv[2]?.includes('subagents/*.meta') ? chats : '' } } as never
   })
   on('agent.list', () => ({ value: agents() }))
   on('session.id', () => ({ value: 'here' }))
@@ -224,4 +224,40 @@ test('every subagent can be reached: the card scrolls, the panes hold them all',
     await pane.unmount()
   }
   expect([firstRow(9, 3, 6), firstRow(-4, 20, 6), firstRow(5, 20, Infinity)]).toEqual([0, 0, 0])
+})
+
+test('side chats stand apart from main ones, and each group scrolls', async ($, on) => {
+  const chat = (id: string, name: string) => `C\t${JSON.stringify({ sessionId: id, name, status: 'idle', hostSessionId: `local_${id}`, pid: 20 })}\n`
+  const some = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i)).join('')
+  world(on, () => [], chat('here', 'Mine') + some(5, i => chat(`s${i}`, `btw: question ${i}`)) + some(6, i => chat(`m${i}`, `Project ${i}`)))
+  on('ui.scroll', () => ({ deny: 'passed on' }))
+  await $.turn.complete(tick)
+  const band = await $.ui.mount(BAND)
+  await band.press({ key: 'meter-chats' })
+  const text = async () => JSON.stringify(await band.drawn())
+  const keys = async () => (await band.findAll({ type: 'Button' })).map(b => String(b.key)).filter(k => /^go-/.test(k)).map(k => k.slice(3))
+  const drawn = await text()
+  const [main, side] = [drawn.indexOf('Main chats · 7'), drawn.indexOf('Side chats (/btw) · 5')]
+  expect(main > 0 && side > main && drawn.indexOf('Project 0') < side && drawn.indexOf('question 0') > side).toBe(true)
+  // The heading says it, so the names need not.
+  expect(drawn).not.toContain('btw: ')
+  expect(await keys()).toEqual(['m0', 'm1', 'm2', 'm3', 's0', 's1', 's2'])
+  await band.press({ key: 'side-down' })
+  expect(await keys()).toEqual(['m0', 'm1', 'm2', 'm3', 's2', 's3', 's4'])
+  await band.press({ key: 'side-up' })
+  const wheel = (by: number) => $.ui.scroll({ component: 'AbovePrompt', requestId: 'band', offset: 0, by, bodyRows: 10, contentRows: 10, origin: { kind: 'person' } } as never)
+  await wheel(2)
+  expect(await keys()).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 's0', 's1', 's2'])
+  await wheel(2)
+  expect((await keys()).slice(-3)).toEqual(['s2', 's3', 's4'])
+  await band.unmount()
+})
+
+test('with no side chats the list has no headings', async ($, on) => {
+  world(on)
+  await $.turn.complete(tick)
+  const band = await $.ui.mount(BAND)
+  await band.press({ key: 'meter-chats' })
+  expect(JSON.stringify(await band.drawn())).not.toContain('Main chats')
+  await band.unmount()
 })

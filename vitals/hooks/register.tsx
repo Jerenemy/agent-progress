@@ -1,9 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
-import type { App, Chat, Check, Disk, Group, Level, Open, Sample, Shown, View } from '../types'
+import type { App, Chat, Check, Disk, From, Group, Level, List, Open, Sample, Shown, View } from '../types'
 import { SCRIPT, ago, assess, gb, label, nameOf, parse, request, verdict, worst } from './health'
 import { activity, chatState, figures, headline, how, othersText, refresh, reread, startAgents, trackAgents } from './agents'
+import { isSide, plainTitle } from './chats'
 import { glance } from './glance'
 import { firstRow, graphs } from './graphs'
 import type { Go } from './graphs'
@@ -176,25 +177,36 @@ async function measureDisk($: EngineInterface) {
 /** Opens one meter's card above the row; a second press on it closes it. */
 async function expand($: EngineInterface, kind: Kind | 'agents' | 'chats' | 'all') {
   const { sample } = await read($, shown)
-  const now = await update($, expanded, was => ({ ...was, kind: was.kind === kind ? null : kind, at: sample?.at ?? 0, from: 0 }))
+  const now = await update($, expanded, was => ({ ...was, kind: was.kind === kind ? null : kind, at: sample?.at ?? 0, from: {} }))
   if (now.kind === 'disk') $.clock.after(0, () => void measureDisk($))
   if (now.kind === 'chats' || now.kind === 'all') $.clock.after(0, () => void refresh($))
 }
 
-/** How many subagents the open card shows at once. */
-const windowOf = (kind: Open['kind']) => (kind === 'agents' ? 6 : kind === 'all' ? 5 : 0)
+/** How many lines of each list the open card shows at once. */
+const windowsOf = (kind: Open['kind']): From =>
+  kind === 'agents' ? { agents: 6 } : kind === 'chats' ? { main: 5, side: 3 } : kind === 'all' ? { main: 4, side: 2, agents: 4 } : {}
 
-/** Moves the open list of subagents; answers whether it had anywhere to go. */
-async function scrollAgents($: EngineInterface, by: number): Promise<boolean> {
-  const { kind, from = 0 } = await read($, expanded)
-  const most = windowOf(kind)
-  if (most === 0) return false
-  const length = (await read($, agentsView)).mine?.agents.length ?? 0
-  const to = firstRow(from + by, length, most)
-  if (to === firstRow(from, length, most)) return false
-  await update($, expanded, was => ({ ...was, from: to }))
+/** Moves one of the open lists; answers whether it had anywhere to go. */
+async function scrollList($: EngineInterface, list: List, by: number): Promise<boolean> {
+  const { kind, from = {} } = await read($, expanded)
+  const most = windowsOf(kind)[list]
+  if (most === undefined) return false
+  const { mine, chats } = await read($, agentsView)
+  const length = list === 'agents' ? (mine?.agents.length ?? 0) : chats.filter(c => isSide(c) === (list === 'side')).length
+  const at = firstRow(from[list] ?? 0, length, most)
+  const to = firstRow(at + by, length, most)
+  if (to === at) return false
+  await update($, expanded, was => ({ ...was, from: { ...was.from, [list]: to } }))
 
   return true
+}
+
+/** The wheel does not say which list it is over: they move in the order they stand, as one long list would. */
+async function scrollOpen($: EngineInterface, by: number): Promise<boolean> {
+  const lists: List[] = by > 0 ? ['main', 'side', 'agents'] : ['agents', 'side', 'main']
+  for (const list of lists) if (await scrollList($, list, by)) return true
+
+  return false
 }
 
 /** The arrow: closes whatever is open, or opens the overview. */
@@ -353,7 +365,7 @@ export const register: Register = (on, options) => {
   on('ui.scroll', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.origin.kind !== 'person') return next(e)
 
-    return (await scrollAgents($, e.by)) ? {} : next(e)
+    return (await scrollOpen($, e.by)) ? {} : next(e)
   })
 
   on('prompt.edit', ($, e, next) => {
@@ -482,13 +494,12 @@ export const register: Register = (on, options) => {
         ['heat', 'Heat', health.heat, battery(sample), sample.heat !== null],
         ['disk', 'Storage', health.storage, `${gb(sample.diskFree)} free`],
       ]
-      const subagents = (most: number) =>
-        draw.agents(view, { most, from: opened.from ?? 0, move: async by => { await scrollAgents($, by) } })
+      const listing = { most: windowsOf(opened.kind), from: opened.from ?? {}, move: async (list: List, by: number) => { await scrollList($, list, by) } }
       const overview = () => (
         <Box key="overview" flexDirection="column" gap="md" width="100%">
           {draw.kindsOf(view)}
-          {draw.chats(view, 6)}
-          {view.mine === null || view.mine.agents.length === 0 ? null : subagents(windowOf('all'))}
+          {draw.chats(view, listing)}
+          {view.mine === null || view.mine.agents.length === 0 ? null : draw.agents(view, listing)}
         </Box>
       )
 
@@ -522,7 +533,7 @@ export const register: Register = (on, options) => {
           </Box>
           )}
           </Box>
-          {opened.kind === null || isNewChat ? null : opened.kind === 'all' ? overview() : opened.kind === 'agents' ? subagents(windowOf('agents')) : opened.kind === 'chats' ? draw.chats(view, 6) : card(opened.kind)}
+          {opened.kind === null || isNewChat ? null : opened.kind === 'all' ? overview() : opened.kind === 'agents' ? draw.agents(view, listing) : opened.kind === 'chats' ? draw.chats(view, listing) : card(opened.kind)}
         </Box>
       )
     }
@@ -624,7 +635,7 @@ export const register: Register = (on, options) => {
         tracked.mine === null ? null : (
           <Box key="Agents" flexDirection="column" gap="md" borderStyle="round">
             {draw.kindsOf(tracked)}
-            {draw.chats(tracked, 10)}
+            {draw.chats(tracked, {})}
             {draw.agents(tracked, { isDetailed: true })}
           </Box>
         )
@@ -744,8 +755,10 @@ export const register: Register = (on, options) => {
             {tracked.mine.agents.slice(-8).map(a =>
               line(a.id, `${a.task} (${a.status === 'running' ? how(a) : a.status})`, `${compact(tokens(spendOf(a)))} tokens`),
             )}
-            <Text bold>Chats</Text>
-            {tracked.chats.map(c => line(c.id, c.title || 'Untitled chat', chatState(c)))}
+            <Text bold>Main chats</Text>
+            {tracked.chats.filter(c => !isSide(c)).map(c => line(c.id, plainTitle(c), chatState(c)))}
+            {tracked.chats.some(isSide) ? <Text bold>Side chats (/btw)</Text> : null}
+            {tracked.chats.filter(isSide).map(c => line(c.id, plainTitle(c), chatState(c)))}
           </Box>
         )}
         <Button key="ask" variant="primary" label="Ask Claude to look into it" onPress={() => ask($)} />

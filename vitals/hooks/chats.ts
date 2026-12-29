@@ -71,6 +71,11 @@ export function parseChats(out: string, now: number): Chat[] {
   return chats
 }
 
+/** A side chat, opened with /btw: the app names each one so. Its own mark for them sits in files too large to read at every look. */
+export const isSide = (c: Chat) => /^btw:/i.test(c.title)
+/** Its name without the mark, for where a heading already says what it is. */
+export const plainTitle = (c: Chat) => c.title.replace(/^btw:\s*/i, '') || 'Untitled chat'
+
 const base = (path: unknown) => String(path ?? '').split('/').pop() ?? ''
 const short = (text: string) => (text.length > 70 ? `${text.slice(0, 69)}…` : text)
 
