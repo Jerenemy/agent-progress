@@ -2,6 +2,7 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { AgentInfo, On, RenderElement } from 'claude-code'
 
 import { newest, summary } from '../hooks/glance'
+import { firstRow } from '../hooks/graphs'
 import { canStop, outcome } from '../hooks/stop'
 import { newChat } from '../hooks/track'
 import type { AgentRow } from '../types'
@@ -178,4 +179,49 @@ for (const surface of ['desktop', 'terminal'] as const) test(`the small view sta
   expect([panes.size, store.has('pinned:here')]).toEqual([0, false])
   await pane.unmount()
   await band.unmount()
+})
+
+test('every subagent can be reached: the card scrolls, the panes hold them all', async ($, on) => {
+  const many = Array.from({ length: 200 }, (_, i) => ({ id: `a${i}`, type: 'Explore', description: `job ${i}.`, status: 'completed', kind: 'local_agent', taskStatus: 'running', label: '', startTime: 1000 - i, cwd: '/', tokenCount: 0, tokenSamples: [], hasRow: true, usage: [] }) as unknown as AgentInfo)
+  const { clock, store } = world(on, () => many)
+  on('ui.scroll', () => ({ deny: 'passed on' }))
+  on('ui.status', () => ({ value: undefined }))
+  store.set('claimedAt-3', 10_000)
+  store.set('sample-3', {
+    at: 10_000, cores: 8, cpu: 10, cpuReadings: [10], load1: 1, load5: 1, memTotal: 100, swapUsed: 0, memUsed: 50, pressure: 1, heat: 0, batteryC: 30,
+    diskTotal: 100, diskFree: 50, byCpu: [], byMem: [], stuck: [], sims: [], dormant: [],
+  })
+  await $.session.attach({ surface: 'desktop', clientId: 'app' })
+  for (let i = 0; i < 5; i += 1) await clock.advance(1)
+  await $.turn.complete(tick)
+  const band = await $.ui.mount(BAND)
+  const rows = async () => (await band.findAll({ type: 'Button' })).map(b => String(b.key)).filter(k => k.startsWith('go-a')).map(k => Number(k.slice(4)))
+  await band.press({ key: 'meter-agents' })
+  expect(await rows()).toEqual([0, 1, 2, 3, 4, 5])
+  await band.press({ key: 'agents-down' })
+  expect(await rows()).toEqual([6, 7, 8, 9, 10, 11])
+  expect(JSON.stringify(await band.drawn())).toContain('7–12 of 200')
+  await band.press({ key: 'agents-up' })
+  await band.press({ key: 'agents-up' })
+  expect((await rows())[0]).toBe(0)
+  // The wheel moves it a row at a time, and past the end it is somebody else's.
+  const wheel = (by: number) => $.ui.scroll({ component: 'AbovePrompt', requestId: 'band', offset: 0, by, bodyRows: 10, contentRows: 10, origin: { kind: 'person' } } as never)
+  await wheel(2)
+  expect((await rows())[0]).toBe(2)
+  await wheel(500)
+  expect(await rows()).toEqual([194, 195, 196, 197, 198, 199])
+  // Opened again, it starts at the top.
+  await band.press({ key: 'meter-agents' })
+  await band.press({ key: 'meter-agents' })
+  expect((await rows())[0]).toBe(0)
+  await band.unmount()
+  for (const [requestId, placement] of [['subagents', 'widget'], ['vitals', 'dock']] as const) {
+    const pane = await $.ui.mount({
+      plugin: 'vitals', surface: 'desktop', component: 'Pane', requestId,
+      props: { title: requestId, isFocused: false, bodyColumns: 40, placement, ...view },
+    })
+    for (const words of ['job 0.', 'job 199.']) expect(JSON.stringify(await pane.drawn())).toContain(words)
+    await pane.unmount()
+  }
+  expect([firstRow(9, 3, 6), firstRow(-4, 20, 6), firstRow(5, 20, Infinity)]).toEqual([0, 0, 0])
 })

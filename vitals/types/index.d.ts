@@ -52,7 +52,7 @@ export type Shown = { sample: Sample | null; isAlerting: boolean; isStale: boole
 export type Disk = { at: number; parts: { name: string; bytes: number }[] }
 
 /** Which meter is open above the row, and the reading it was opened on. */
-export type Open = { kind: 'cpu' | 'memory' | 'heat' | 'disk' | 'agents' | 'chats' | 'all' | null; at: number; /** The button pressed last: it keeps the focus, and the app would show its tooltip again at every redraw. */ last?: string }
+export type Open = { kind: 'cpu' | 'memory' | 'heat' | 'disk' | 'agents' | 'chats' | 'all' | null; at: number; /** The first subagent the open list shows: it scrolls. */ from?: number; /** The button pressed last: it keeps the focus, and the app would show its tooltip again at every redraw. */ last?: string }
 
 export type Spend = { input: number; output: number; cacheRead: number; cacheWrite: number; usd: number }
 

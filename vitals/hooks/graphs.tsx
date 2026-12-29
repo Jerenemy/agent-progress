@@ -44,6 +44,11 @@ export type Go = { chat: (host: string) => Promise<void>; agents: () => Promise<
  */
 export type Place = { isPane?: boolean }
 
+type Listing = { most?: number; from?: number; move?: (by: number) => Promise<void>; isDetailed?: boolean }
+
+/** Where a window of `most` rows starts, kept within the list. */
+export const firstRow = (from: number, length: number, most: number) => Math.max(0, Math.min(from, length - most))
+
 /** Every list in the mod is these same lines: a sign, a name, a bar and a figure. */
 export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>, 'Box' | 'Button' | 'Svg' | 'Text'>, go: Go, { isPane = false }: Place = {}) {
   const speaks = (key: string) => ({ scope: `line-${key}`.slice(0, 64), backgroundColor: 'userMessageBackground' as const })
@@ -171,11 +176,13 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
     )
   }
 
-  /** One bar for each of this chat's subagents, the running ones first. */
-  const agents = (v: View, most: number, isDetailed = false): RenderElement => {
+  /** One bar for each of this chat's subagents, the running ones first. With `move`, a window of `most` over all of them. */
+  const agents = (v: View, { most = Infinity, from = 0, move, isDetailed = false }: Listing): RenderElement => {
     const rows = [...(v.mine?.agents ?? [])].sort(
       (a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.startedAt - a.startedAt,
     )
+    const start = firstRow(from, rows.length, most)
+    const window = rows.slice(start, start + most)
     const top = Math.max(1, ...rows.map(a => tokens(spendOf(a))))
     const time = (a: AgentRow) => span((a.endedAt ?? v.now) - a.startedAt)
     const about = (a: AgentRow) => [a.task, `${said[a.status]} · ${time(a)}`, ...(a.status === 'running' ? [how(a)] : [])]
@@ -183,15 +190,24 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
       <Box key="list-agents" flexDirection="column" gap="xs">
         {head('agents', 'Subagents', both(rows.reduce((n, a) => n + tokens(spendOf(a)), 0), rows.reduce((n, a) => n + spendOf(a).usd, 0)))}
         {rows.length === 0 ? <Text dimColor size="caption">None yet</Text> : null}
-        {rows.length === 0 ? null : hint(rows.slice(0, most).map(a => ({ key: a.id, more: about(a) })))}
-        {rows.slice(0, most).map(a =>
+        {rows.length === 0 ? null : hint(window.map(a => ({ key: a.id, more: about(a) })))}
+        {window.map(a =>
           bar({
             key: a.id, sign: markSvg(a.status), name: a.task, share: (tokens(spendOf(a)) / top) * 100, color: INK, figure: amount(tokens(spendOf(a))), cost: money(spendOf(a).usd), onPress: go.agents,
             more: about(a),
             ...(isDetailed && a.status === 'running' ? { under: how(a) } : {}),
           }),
         )}
-        {rows.length > most ? <Text dimColor size="caption">{`+${rows.length - most}`}</Text> : null}
+        {rows.length > most && move !== undefined ? (
+          <Box key="scroll" alignItems="center" gap="md">
+            <Box flexGrow={1} width={1}><Text dimColor size="caption" tabular>{`${start + 1}–${start + window.length} of ${rows.length}`}</Text></Box>
+            {([['up', 'expand', -most, start > 0], ['down', 'collapse', most, start + most < rows.length]] as const).map(([way, icon, by, canMove]) => (
+              <Button key={`agents-${way}`} plain label={`Scroll subagents ${way}`} onPress={() => move(by)}>
+                <Svg source={iconSvg(icon, 'ok', canMove ? 1 : 0.3)} alt="" width={18} height={18} />
+              </Button>
+            ))}
+          </Box>
+        ) : null}
       </Box>
     )
   }

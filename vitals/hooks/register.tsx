@@ -5,7 +5,7 @@ import type { App, Chat, Check, Disk, Group, Level, Open, Sample, Shown, View } 
 import { SCRIPT, ago, assess, gb, label, nameOf, parse, request, verdict, worst } from './health'
 import { activity, chatState, figures, headline, how, othersText, refresh, reread, startAgents, trackAgents } from './agents'
 import { glance } from './glance'
-import { graphs } from './graphs'
+import { firstRow, graphs } from './graphs'
 import type { Go } from './graphs'
 import { BAR, FILL_WIDTH, agentsIconSvg, badgeSvg, barSvg, dotSvg, iconSvg, piecesSvg, ringSvg, stackSvg } from './meter'
 import type { Kind, Mark } from './meter'
@@ -176,9 +176,25 @@ async function measureDisk($: EngineInterface) {
 /** Opens one meter's card above the row; a second press on it closes it. */
 async function expand($: EngineInterface, kind: Kind | 'agents' | 'chats' | 'all') {
   const { sample } = await read($, shown)
-  const now = await update($, expanded, was => ({ ...was, kind: was.kind === kind ? null : kind, at: sample?.at ?? 0 }))
+  const now = await update($, expanded, was => ({ ...was, kind: was.kind === kind ? null : kind, at: sample?.at ?? 0, from: 0 }))
   if (now.kind === 'disk') $.clock.after(0, () => void measureDisk($))
   if (now.kind === 'chats' || now.kind === 'all') $.clock.after(0, () => void refresh($))
+}
+
+/** How many subagents the open card shows at once. */
+const windowOf = (kind: Open['kind']) => (kind === 'agents' ? 6 : kind === 'all' ? 5 : 0)
+
+/** Moves the open list of subagents; answers whether it had anywhere to go. */
+async function scrollAgents($: EngineInterface, by: number): Promise<boolean> {
+  const { kind, from = 0 } = await read($, expanded)
+  const most = windowOf(kind)
+  if (most === 0) return false
+  const length = (await read($, agentsView)).mine?.agents.length ?? 0
+  const to = firstRow(from + by, length, most)
+  if (to === firstRow(from, length, most)) return false
+  await update($, expanded, was => ({ ...was, from: to }))
+
+  return true
 }
 
 /** The arrow: closes whatever is open, or opens the overview. */
@@ -333,6 +349,13 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // The wheel moves the list first, and only at its end whatever is around it.
+  on('ui.scroll', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.origin.kind !== 'person') return next(e)
+
+    return (await scrollAgents($, e.by)) ? {} : next(e)
+  })
+
   on('prompt.edit', ($, e, next) => {
     soon($, () => collapse($))
 
@@ -459,11 +482,13 @@ export const register: Register = (on, options) => {
         ['heat', 'Heat', health.heat, battery(sample), sample.heat !== null],
         ['disk', 'Storage', health.storage, `${gb(sample.diskFree)} free`],
       ]
+      const subagents = (most: number) =>
+        draw.agents(view, { most, from: opened.from ?? 0, move: async by => { await scrollAgents($, by) } })
       const overview = () => (
         <Box key="overview" flexDirection="column" gap="md" width="100%">
           {draw.kindsOf(view)}
           {draw.chats(view, 6)}
-          {view.mine === null || view.mine.agents.length === 0 ? null : draw.agents(view, 5)}
+          {view.mine === null || view.mine.agents.length === 0 ? null : subagents(windowOf('all'))}
         </Box>
       )
 
@@ -497,7 +522,7 @@ export const register: Register = (on, options) => {
           </Box>
           )}
           </Box>
-          {opened.kind === null || isNewChat ? null : opened.kind === 'all' ? overview() : opened.kind === 'agents' ? draw.agents(view, 6) : opened.kind === 'chats' ? draw.chats(view, 6) : card(opened.kind)}
+          {opened.kind === null || isNewChat ? null : opened.kind === 'all' ? overview() : opened.kind === 'agents' ? subagents(windowOf('agents')) : opened.kind === 'chats' ? draw.chats(view, 6) : card(opened.kind)}
         </Box>
       )
     }
@@ -600,7 +625,7 @@ export const register: Register = (on, options) => {
           <Box key="Agents" flexDirection="column" gap="md" borderStyle="round">
             {draw.kindsOf(tracked)}
             {draw.chats(tracked, 10)}
-            {draw.agents(tracked, 12, true)}
+            {draw.agents(tracked, { isDetailed: true })}
           </Box>
         )
       const list = (mark: Mark, title: string, all: Group[]) =>

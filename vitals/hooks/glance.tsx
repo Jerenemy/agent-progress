@@ -4,7 +4,6 @@ import type { AgentRow, Chat, View } from '../types'
 import { markSvg } from './meter'
 import { count, span } from './track'
 
-const MOST = 8
 const TEXT_MARK = { running: '●', done: '✓', failed: '✕', stopped: '–' } as const
 const INK = { running: 'claude', done: 'success', failed: 'error', stopped: 'inactive' } as const
 const ENDED = { done: 'Done', failed: 'Failed', stopped: 'Stopped' } as const
@@ -54,7 +53,7 @@ export function glance(
         </Box>
         {aside === '' ? null : <Box flexShrink={0}><Text dimColor tabular>{aside}</Text></Box>}
       </Box>
-      {rows.slice(0, MOST).map(a => (
+      {rows.map(a => (
         <Box key={a.id} flexDirection="column" width="100%">
           <Box alignItems="center" gap="xs" width="100%">
             {mark(a.status)}
@@ -68,7 +67,6 @@ export function glance(
           ) : null}
         </Box>
       ))}
-      {rows.length > MOST ? <Text dimColor size="caption">{`+${rows.length - MOST}`}</Text> : null}
     </Box>
   )
 }
