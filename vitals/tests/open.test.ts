@@ -2,7 +2,6 @@ import { expect, mock, test } from 'claude-code/testing'
 import type { AgentInfo, On, RenderElement } from 'claude-code'
 
 import { newest, summary } from '../hooks/glance'
-import { firstRow } from '../hooks/graphs'
 import { canStop, outcome } from '../hooks/stop'
 import { newChat } from '../hooks/track'
 import type { AgentRow } from '../types'
@@ -42,6 +41,8 @@ function world(on: On, agents: () => AgentInfo[] = () => [], chats = CHATS) {
   on('store.keys', () => ({ value: [...store.keys()] }))
   on('store.set', (_, e) => (store.set(e.key, e.value), { value: { isSet: true, version: 2 } }) as never)
   on('store.delete', (_, e) => (store.delete(e.key), { value: undefined }) as never)
+  on('ui.status', () => ({ value: undefined }))
+  on('mcp.call', () => ({ value: { content: [] } }) as never)
   on('ui.toast', (_, e) => (did.push(e.text), { value: undefined }))
   on('ui.log', () => ({ value: undefined }))
   on('ui.panes', () => ({ value: [...panes].map(id => ({ id, title: id, isShown: true, isFocused: false, isPlaced: true })) }))
@@ -49,45 +50,53 @@ function world(on: On, agents: () => AgentInfo[] = () => [], chats = CHATS) {
   on('ui.close', (_, e) => (panes.delete(e.id), { value: undefined }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('prompt.submit', (_, e) => ({ text: e.text }))
-  on('prompt.edit', (_, e) => ({ text: e.text, cursor: e.cursor }) as never)
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => h($.ui.resolve(e).Box, {}) as RenderElement)
-  on('ui.render', { component: 'BesidePrompt' }, ($, e) => h($.ui.resolve(e).Box, {}) as RenderElement)
+  on('ui.focus', () => ({}))
 
   return { clock, store, ran, did, panes }
 }
 
+const sampled = (store: Map<string, unknown>) => {
+  store.set('claimedAt-3', 10_000)
+  store.set('sample-3', {
+    at: 10_000, cores: 8, cpu: 10, cpuReadings: [10], load1: 1, load5: 1, memTotal: 100, swapUsed: 0, memUsed: 50, pressure: 1, heat: 0, batteryC: 30,
+    diskTotal: 100, diskFree: 50, byCpu: [], byMem: [], stuck: [], sims: [], dormant: [],
+  })
+}
 const view = { scroll: { offset: 0, bodyRows: 40 }, view: {} }
 const BAND = {
   plugin: 'vitals', surface: 'desktop', component: 'AbovePrompt',
   props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, ...view },
 } as const
-const BESIDE = {
-  plugin: 'vitals', surface: 'desktop', component: 'BesidePrompt',
-  props: { maxColumns: 0, floatRows: 40, floatColumns: 100, isWorking: false, view: {} },
-} as const
+const FOCUSED = { ...BAND, props: { ...BAND.props, isFocused: true } }
 const tick = { answer: '', durationMs: 1, isAborted: false, turnId: 't', agentId: 'none', reason: 'answer' } as const
 
-test('a click on the conversation closes what is open, and nothing lies over it otherwise', async ($, on) => {
+test('a card closes once the app says the keyboard went elsewhere, and not before', async ($, on) => {
   const { clock } = world(on)
   await $.turn.complete(tick)
-  const band = await $.ui.mount(BAND)
-  const beside = await $.ui.mount(BESIDE)
-  const isOpen = async () => JSON.stringify(await band.drawn()).includes('list-chats')
-  const isCovered = async () => (await beside.find({ type: 'Client' })) !== undefined
-  expect([await isOpen(), await isCovered()]).toEqual([false, false])
-  await band.press({ key: 'meter-chats' })
-  expect([await isOpen(), await isCovered()]).toEqual([true, true])
-  await beside.pointer({ type: 'move', x: 3, y: 3 })
-  expect(await isOpen()).toBe(true)
-  await beside.pointer({ type: 'down', x: 3, y: 3, button: 'left' })
-  await clock.advance(1)
-  expect([await isOpen(), await isCovered()]).toEqual([false, false])
+  const draw = async (site: typeof BAND | typeof FOCUSED) => {
+    const band = await $.ui.mount(site)
+    const text = JSON.stringify(await band.drawn())
+    await clock.advance(1)
+    await band.unmount()
+    return text.includes('list-chats')
+  }
+  const press = async () => {
+    const band = await $.ui.mount(BAND)
+    await band.press({ key: 'meter-chats' })
+    await band.unmount()
+  }
+  // The press comes before the app says the row has the keyboard.
+  await press()
+  expect([await draw(BAND), await draw(BAND), await draw(FOCUSED), await draw(FOCUSED)]).toEqual([true, true, true, true])
+  // A click anywhere else.
+  await draw(BAND)
+  expect(await draw(BAND)).toBe(false)
   // Sending a message closes it as well.
-  await band.press({ key: 'meter-chats' })
+  await press()
+  expect(await draw(BAND)).toBe(true)
   await $.prompt.submit({ text: 'hi' } as never)
-  expect(await isOpen()).toBe(false)
-  await beside.unmount()
-  await band.unmount()
+  expect(await draw(BAND)).toBe(false)
 })
 
 test('going to another chat closes the list', async ($, on) => {
@@ -143,23 +152,37 @@ test('the small view: only the newest group, plain about the end', () => {
   expect(said([row('a', 'failed', 1, 4000), row('b', 'running', 2)], 2)).toEqual(['running', '1 running', ''])
 })
 
-for (const surface of ['desktop', 'terminal'] as const) test(`the small view stays open, outlives the next prompt and comes back with its chat, on ${surface}`, async ($, on) => {
+test('one button, one panel: made small it shows only the subagents, and it comes back as it was', async ($, on) => {
   const agent = (status: AgentInfo['status']) => ({ id: 'a', type: 'Explore', description: 'Look around', status, kind: 'local_agent', taskStatus: 'running', label: '', startTime: 1000, cwd: '/', tokenCount: 0, tokenSamples: [], hasRow: true, usage: [] }) as unknown as AgentInfo
   let agents = [agent('running')]
   const { clock, store, did, panes } = world(on, () => agents)
+  const pass = async (ms: number) => { for (let i = 0; i < ms; i += 50) await clock.advance(50) }
+  const mountPane = (placement: 'dock' | 'widget') => $.ui.mount({
+    plugin: 'vitals', surface: 'desktop', component: 'Pane', requestId: 'vitals',
+    props: { title: 'Vitals', isFocused: false, bodyColumns: 40, placement, ...view },
+  })
+  sampled(store)
+  await $.session.attach({ surface: 'desktop', clientId: 'app' })
+  await pass(100)
   await $.turn.complete(tick)
   const band = await $.ui.mount(BAND)
-  await band.press({ key: 'pin' })
-  for (let i = 0; i < 20; i += 1) await clock.advance(50)
-  expect(did).toEqual(['open subagents widget'])
-  expect(store.get('pinned:here')).toBe(true)
+  const buttons = (await band.findAll({ type: 'Button' })).map(b => String(b.key)).filter(k => !k.startsWith('meter-'))
+  expect(buttons).toEqual(['why', 'unfold'])
+  await band.press({ key: 'why' })
+  await pass(1000)
+  expect([did.filter(d => d.startsWith('open')), store.get('panel:here')]).toEqual([['open vitals undefined'], 'dock'])
 
-  const pane = await $.ui.mount({
-    plugin: 'vitals', surface, component: 'Pane', requestId: 'subagents',
-    props: { title: 'Subagents', isFocused: false, bodyColumns: 40, placement: surface === 'desktop' ? 'widget' : 'dock', ...view },
-  })
-  const text = async () => JSON.stringify(await pane.drawn())
+  // At full size the subagents come first, the rest under them.
+  const dock = await mountPane('dock')
+  const full = JSON.stringify(await dock.drawn())
+  expect(full.indexOf('1 running') > 0 && full.indexOf('1 running') < full.indexOf('Storage free')).toBe(true)
+  await dock.unmount()
+  const small = await mountPane('widget')
+  const text = async () => JSON.stringify(await small.drawn())
   for (const words of ['1 running', 'Look around']) expect(await text()).toContain(words)
+  expect(await text()).not.toContain('Storage')
+  await pass(50)
+  expect(store.get('panel:here')).toBe('widget')
   agents = [agent('completed')]
   await $.turn.complete(tick)
   await $.prompt.submit({ text: 'next' } as never)
@@ -168,69 +191,45 @@ for (const surface of ['desktop', 'terminal'] as const) test(`the small view sta
   // A chat that was stopped has lost its panes; the app attaching brings this one back.
   panes.clear()
   await $.session.attach({ surface: 'desktop', clientId: 'app' })
-  await clock.advance(1)
-  expect(did.filter(d => d === 'open subagents widget').length).toBe(2)
+  await pass(50)
+  expect(did.filter(d => d.startsWith('open')).at(-1)).toBe('open vitals widget')
   // A press while it is on screen closes it for good.
-  await band.press({ key: 'pin' })
+  await band.press({ key: 'why' })
   for (let i = 0; i < 20; i += 1) {
-    await pane.drawn()
+    await small.drawn()
     await clock.advance(50)
   }
-  expect([panes.size, store.has('pinned:here')]).toEqual([0, false])
-  await pane.unmount()
+  expect([panes.size, store.has('panel:here')]).toEqual([0, false])
+  await small.unmount()
   await band.unmount()
 })
 
-test('every subagent can be reached: the card scrolls, the panes hold them all', async ($, on) => {
+test('long lists are left to the app to scroll, with the row above them', async ($, on) => {
   const many = Array.from({ length: 200 }, (_, i) => ({ id: `a${i}`, type: 'Explore', description: `job ${i}.`, status: 'completed', kind: 'local_agent', taskStatus: 'running', label: '', startTime: 1000 - i, cwd: '/', tokenCount: 0, tokenSamples: [], hasRow: true, usage: [] }) as unknown as AgentInfo)
-  const { clock, store } = world(on, () => many)
-  on('ui.scroll', () => ({ deny: 'passed on' }))
-  on('ui.status', () => ({ value: undefined }))
-  store.set('claimedAt-3', 10_000)
-  store.set('sample-3', {
-    at: 10_000, cores: 8, cpu: 10, cpuReadings: [10], load1: 1, load5: 1, memTotal: 100, swapUsed: 0, memUsed: 50, pressure: 1, heat: 0, batteryC: 30,
-    diskTotal: 100, diskFree: 50, byCpu: [], byMem: [], stuck: [], sims: [], dormant: [],
-  })
-  await $.session.attach({ surface: 'desktop', clientId: 'app' })
-  for (let i = 0; i < 5; i += 1) await clock.advance(1)
+  let agents = many.slice(0, 5)
+  world(on, () => agents)
+  const moved: number[] = []
+  on('ui.scroll', (_, e) => (moved.push((e as { offset: number }).offset), {}) as never)
   await $.turn.complete(tick)
   const band = await $.ui.mount(BAND)
-  const rows = async () => (await band.findAll({ type: 'Button' })).map(b => String(b.key)).filter(k => k.startsWith('go-a')).map(k => Number(k.slice(4)))
+  const text = async () => JSON.stringify(await band.drawn())
   await band.press({ key: 'meter-agents' })
-  expect(await rows()).toEqual([0, 1, 2, 3, 4, 5])
-  await band.press({ key: 'agents-down' })
-  expect(await rows()).toEqual([6, 7, 8, 9, 10, 11])
-  expect(JSON.stringify(await band.drawn())).toContain('7–12 of 200')
-  await band.press({ key: 'agents-up' })
-  await band.press({ key: 'agents-up' })
-  expect((await rows())[0]).toBe(0)
-  // The wheel moves it a row at a time, and past the end it is somebody else's.
-  const wheel = (by: number) => $.ui.scroll({ component: 'AbovePrompt', requestId: 'band', offset: 0, by, bodyRows: 10, contentRows: 10, origin: { kind: 'person' } } as never)
-  await wheel(2)
-  expect((await rows())[0]).toBe(2)
-  await wheel(500)
-  expect(await rows()).toEqual([194, 195, 196, 197, 198, 199])
-  // Opened again, it starts at the top.
-  await band.press({ key: 'meter-agents' })
-  await band.press({ key: 'meter-agents' })
-  expect((await rows())[0]).toBe(0)
+  expect(await text()).toContain('"flexDirection":"column-reverse"')
+  agents = many
+  await $.turn.complete(tick)
+  const long = await text()
+  expect(long).not.toContain('"flexDirection":"column-reverse"')
+  for (const words of ['job 0.', 'job 59.', '+140 earlier']) expect(long).toContain(words)
+  // A scroll goes to the app exactly as it came: answering it here would pull the list back.
+  await $.ui.scroll({ component: 'AbovePrompt', requestId: 'above-prompt', offset: 3, by: 3, bodyRows: 15, contentRows: 70, origin: { kind: 'person' } } as never)
+  expect(moved).toEqual([3])
   await band.unmount()
-  for (const [requestId, placement] of [['subagents', 'widget'], ['vitals', 'dock']] as const) {
-    const pane = await $.ui.mount({
-      plugin: 'vitals', surface: 'desktop', component: 'Pane', requestId,
-      props: { title: requestId, isFocused: false, bodyColumns: 40, placement, ...view },
-    })
-    for (const words of ['job 0.', 'job 199.']) expect(JSON.stringify(await pane.drawn())).toContain(words)
-    await pane.unmount()
-  }
-  expect([firstRow(9, 3, 6), firstRow(-4, 20, 6), firstRow(5, 20, Infinity)]).toEqual([0, 0, 0])
 })
 
-test('side chats stand apart from main ones, and each group scrolls', async ($, on) => {
+test('side chats stand apart from main ones', async ($, on) => {
   const chat = (id: string, name: string) => `C\t${JSON.stringify({ sessionId: id, name, status: 'idle', hostSessionId: `local_${id}`, pid: 20 })}\n`
   const some = (n: number, f: (i: number) => string) => Array.from({ length: n }, (_, i) => f(i)).join('')
   world(on, () => [], chat('here', 'Mine') + some(5, i => chat(`s${i}`, `btw: question ${i}`)) + some(6, i => chat(`m${i}`, `Project ${i}`)))
-  on('ui.scroll', () => ({ deny: 'passed on' }))
   await $.turn.complete(tick)
   const band = await $.ui.mount(BAND)
   await band.press({ key: 'meter-chats' })
@@ -241,15 +240,7 @@ test('side chats stand apart from main ones, and each group scrolls', async ($, 
   expect(main > 0 && side > main && drawn.indexOf('Project 0') < side && drawn.indexOf('question 0') > side).toBe(true)
   // The heading says it, so the names need not.
   expect(drawn).not.toContain('btw: ')
-  expect(await keys()).toEqual(['m0', 'm1', 'm2', 'm3', 's0', 's1', 's2'])
-  await band.press({ key: 'side-down' })
-  expect(await keys()).toEqual(['m0', 'm1', 'm2', 'm3', 's2', 's3', 's4'])
-  await band.press({ key: 'side-up' })
-  const wheel = (by: number) => $.ui.scroll({ component: 'AbovePrompt', requestId: 'band', offset: 0, by, bodyRows: 10, contentRows: 10, origin: { kind: 'person' } } as never)
-  await wheel(2)
-  expect(await keys()).toEqual(['m1', 'm2', 'm3', 'm4', 'm5', 's0', 's1', 's2'])
-  await wheel(2)
-  expect((await keys()).slice(-3)).toEqual(['s2', 's3', 's4'])
+  expect(await keys()).toEqual(['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 's0', 's1', 's2', 's3', 's4'])
   await band.unmount()
 })
 

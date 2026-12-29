@@ -1,7 +1,7 @@
 import type { Level } from '../types'
 
 export type Kind = 'cpu' | 'memory' | 'heat' | 'disk'
-export type Mark = Kind | 'phone' | 'chat' | 'alert' | 'panel' | 'float' | 'agents' | 'tokens' | 'expand' | 'collapse'
+export type Mark = Kind | 'phone' | 'chat' | 'alert' | 'panel' | 'agents' | 'tokens' | 'expand' | 'collapse'
 
 /** Wider than any slot: the app cuts a picture to its slot, so this one always fills it. */
 export const FILL_WIDTH = 4096
@@ -29,7 +29,6 @@ const ICON: Record<Mark, string> = {
   expand: '<path d="M4 9.8l4-4 4 4"/>',
   collapse: '<path d="M4 6.2l4 4 4-4"/>',
   panel: '<rect x="1.8" y="3" width="12.4" height="10" rx="1.8"/><path d="M10 3v10"/>',
-  float: '<rect x="1.8" y="3" width="12.4" height="10" rx="1.8"/><rect x="7.6" y="7.4" width="4.4" height="3.4" rx=".8"/>',
   alert: '<path d="M8 2.4 14.2 13.2H1.8z"/><path d="M8 6.6v3M8 11.3v.1"/>',
 }
 

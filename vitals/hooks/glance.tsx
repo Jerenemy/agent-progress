@@ -4,8 +4,7 @@ import type { AgentRow, Chat, View } from '../types'
 import { markSvg } from './meter'
 import { count, span } from './track'
 
-const TEXT_MARK = { running: '●', done: '✓', failed: '✕', stopped: '–' } as const
-const INK = { running: 'claude', done: 'success', failed: 'error', stopped: 'inactive' } as const
+const INK = { done: 'success', failed: 'error', stopped: 'inactive' } as const
 const ENDED = { done: 'Done', failed: 'Failed', stopped: 'Stopped' } as const
 
 /** The newest group of this chat's subagents. It stays after it has finished, until the next one starts. */
@@ -27,20 +26,13 @@ export function summary(rows: AgentRow[]): { state: AgentRow['status'] | 'none';
   return { state: 'done', title: rows.length === 1 ? 'Finished' : `All ${rows.length} finished`, aside: took }
 }
 
-/** The small view that stays open: this chat's subagents and nothing else. */
-export function glance(
-  { Box, Text }: Pick<ElementTable<'desktop'>, 'Box' | 'Text'>,
-  Svg: ElementTable<'desktop'>['Svg'] | undefined,
-  v: View,
-): RenderElement {
+/** This chat's subagents and nothing else: the head of the panel, and all there is of it once made small. */
+export function glance({ Box, Svg, Text }: Pick<ElementTable<'desktop'>, 'Box' | 'Svg' | 'Text'>, v: View): RenderElement {
   const rows = newest(v.mine)
   const { state, title, aside } = summary(rows)
-  const mark = (status: AgentRow['status']) =>
-    Svg === undefined ? (
-      <Text color={INK[status]}>{TEXT_MARK[status]}</Text>
-    ) : (
-      <Box flexShrink={0}><Svg source={markSvg(status)} alt={status} width={14} height={14} /></Box>
-    )
+  const mark = (status: AgentRow['status']) => (
+    <Box flexShrink={0}><Svg source={markSvg(status)} alt={status} width={14} height={14} /></Box>
+  )
 
   return (
     <Box flexDirection="column" gap="xs" width="100%">
@@ -49,7 +41,7 @@ export function glance(
         <Box flexGrow={1} width={1}>
           {state === 'none' ? <Text dimColor>{title}</Text>
             : state === 'running' ? <Text bold wrap="truncate-end">{title}</Text>
-              : <Text bold wrap="truncate-end" color={INK[state]}>{title}</Text>}
+              : <Text bold wrap="truncate-end" color={INK[state === 'stopped' ? 'failed' : state]}>{title}</Text>}
         </Box>
         {aside === '' ? null : <Box flexShrink={0}><Text dimColor tabular>{aside}</Text></Box>}
       </Box>

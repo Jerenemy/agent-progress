@@ -1,12 +1,12 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
-import type { App, Chat, Check, Disk, From, Group, Level, List, Open, Sample, Shown, View } from '../types'
+import type { App, Chat, Check, Disk, Group, Level, Open, Sample, Shown, View } from '../types'
 import { SCRIPT, ago, assess, gb, label, nameOf, parse, request, verdict, worst } from './health'
 import { activity, chatState, figures, headline, how, othersText, refresh, reread, startAgents, trackAgents } from './agents'
 import { isSide, plainTitle } from './chats'
 import { glance } from './glance'
-import { firstRow, graphs } from './graphs'
+import { graphs } from './graphs'
 import type { Go } from './graphs'
 import { BAR, FILL_WIDTH, agentsIconSvg, badgeSvg, barSvg, dotSvg, iconSvg, piecesSvg, ringSvg, stackSvg } from './meter'
 import type { Kind, Mark } from './meter'
@@ -17,8 +17,7 @@ import { DISK_SCRIPT, isOld, parseDisk, usage } from './usage'
 import type { Part } from './usage'
 
 const PANE = 'vitals'
-/** The small view of this chat's subagents. */
-const GLANCE = 'subagents'
+type Seat = 'dock' | 'widget'
 const shown = atom(
   { plugin: 'vitals', key: 'shown' } as const,
   { sample: null, isAlerting: false, isStale: false } as Shown,
@@ -29,6 +28,8 @@ const expanded = atom({ plugin: 'vitals', key: 'expanded' } as const, { kind: nu
 const disk = atom({ plugin: 'vitals', key: 'disk' } as const, null as Disk | null, { shape: 'disk-1' })
 const agentsView = atom({ plugin: 'vitals', key: 'agents' } as const, { now: 0, mine: null, chats: [], tokens: {} } as View, { shape: 'agents-3' })
 
+/** Lines of a card that the app shows without scrolling, along with the row. */
+const FITS = 11
 const LOOK_MS = 10_000
 const SAMPLE_MS = 30_000
 /** Past this a reading is shown as missing, never as current. */
@@ -47,8 +48,13 @@ let isWatching = false
 let isLooking = false
 let troubled = 0
 let lastAt = 0
-/** The newest probe each pane has drawn with. */
-const drawnProbe: Record<string, number> = {}
+/** The newest probe the pane has drawn with. */
+let drawnProbe = 0
+/** Where the app has the pane: beside the chat, or made small. */
+let seat: Seat | undefined
+/** Whether the row or the card over it had the keyboard when last drawn, and the app's name for the place. */
+let wasFocused = false
+let bandId = 'above-prompt'
 
 /** The newest reading, taken by whichever chat gets there first and shared with the rest. */
 async function latest($: EngineInterface): Promise<Sample | undefined> {
@@ -123,25 +129,38 @@ function watch($: EngineInterface) {
 
 const battery = (s: Sample) => (s.batteryC === null ? 'no temperature' : `battery ${Math.round(s.batteryC)}°C`)
 
+/** Remembered per chat, so that the pane is back, where it was, when the chat is opened again. */
+const keepKey = async ($: EngineInterface) => `panel:${await $.session.id()}`
+const kept = async ($: EngineInterface) => (await $.store.get(await keepKey($))) as Seat | undefined
+async function keep($: EngineInterface, at: Seat | undefined) {
+  try {
+    if (at === undefined) await $.store.delete(await keepKey($))
+    else await $.store.set(await keepKey($), at)
+  } catch (error) {
+    complain($, 'vitals', error)
+  }
+}
+
 /** Opening a pane that is already open only retitles it, and one whose side panel
  * was hidden stays hidden. So it is closed first, and always comes up fresh. */
-async function open($: EngineInterface) {
+async function open($: EngineInterface, at: Seat = 'dock') {
   try {
     await $.ui.close({ id: PANE })
   } catch (error) {
     complain($, 'vitals', error)
   }
-  await $.ui.open({ id: PANE, title: 'Vitals' })
+  await $.ui.open({ id: PANE, title: 'Vitals', ...(at === 'widget' ? { placement: at } : {}) })
+  await keep($, at)
   $.clock.after(0, () => void measureDisk($))
 }
 
 /** The engine still lists a pane whose side panel is hidden, so the pane itself is asked. */
-async function isOnScreen($: EngineInterface, id: string): Promise<boolean> {
-  if (!(await $.ui.panes()).some(p => p.id === id)) return false
+async function isOnScreen($: EngineInterface): Promise<boolean> {
+  if (!(await $.ui.panes()).some(p => p.id === PANE)) return false
   let asked = 0
   await update($, probe, n => (asked = n + 1))
   for (let tries = 0; tries < 12; tries += 1) {
-    if ((drawnProbe[id] ?? 0) >= asked) return true
+    if (drawnProbe >= asked) return true
     await $.clock.sleep(50)
   }
 
@@ -182,33 +201,6 @@ async function expand($: EngineInterface, kind: Kind | 'agents' | 'chats' | 'all
   if (now.kind === 'chats' || now.kind === 'all') $.clock.after(0, () => void refresh($))
 }
 
-/** How many lines of each list the open card shows at once. */
-const windowsOf = (kind: Open['kind']): From =>
-  kind === 'agents' ? { agents: 6 } : kind === 'chats' ? { main: 5, side: 3 } : kind === 'all' ? { main: 4, side: 2, agents: 4 } : {}
-
-/** Moves one of the open lists; answers whether it had anywhere to go. */
-async function scrollList($: EngineInterface, list: List, by: number): Promise<boolean> {
-  const { kind, from = {} } = await read($, expanded)
-  const most = windowsOf(kind)[list]
-  if (most === undefined) return false
-  const { mine, chats } = await read($, agentsView)
-  const length = list === 'agents' ? (mine?.agents.length ?? 0) : chats.filter(c => isSide(c) === (list === 'side')).length
-  const at = firstRow(from[list] ?? 0, length, most)
-  const to = firstRow(at + by, length, most)
-  if (to === at) return false
-  await update($, expanded, was => ({ ...was, from: { ...was.from, [list]: to } }))
-
-  return true
-}
-
-/** The wheel does not say which list it is over: they move in the order they stand, as one long list would. */
-async function scrollOpen($: EngineInterface, by: number): Promise<boolean> {
-  const lists: List[] = by > 0 ? ['main', 'side', 'agents'] : ['agents', 'side', 'main']
-  for (const list of lists) if (await scrollList($, list, by)) return true
-
-  return false
-}
-
 /** The arrow: closes whatever is open, or opens the overview. */
 async function unfold($: EngineInterface) {
   const { kind } = await read($, expanded)
@@ -225,31 +217,13 @@ async function remember($: EngineInterface, key: string) {
 }
 
 async function toggle($: EngineInterface) {
-  if (!(await isOnScreen($, PANE))) return open($)
-  const isKept = await isPinned($).catch(() => false)
+  if (!(await isOnScreen($))) return open($)
   // The side bar goes first, by the app's own tool, other tabs kept for next time: closing the tab alone leaves it standing empty.
-  if ((await $.session.surfaces()).includes('desktop')) {
+  if (seat !== 'widget' && (await $.session.surfaces()).includes('desktop')) {
     await $.mcp.call('ccd_view', 'close_pane', { pane: 'all' }).catch(error => complain($, 'vitals', error))
   }
   await $.ui.close({ id: PANE })
-  // Closing the whole side bar may have taken the small view with it.
-  if (isKept) await pin($)
-}
-
-/** Kept per chat, so that the small view is back when the chat is opened again. */
-const pinKey = async ($: EngineInterface) => `pinned:${await $.session.id()}`
-const isPinned = async ($: EngineInterface) => (await $.store.get(await pinKey($))) === true
-
-async function pin($: EngineInterface) {
-  await $.ui.open({ id: GLANCE, title: 'Subagents', placement: 'widget' })
-  await $.store.set(await pinKey($), true)
-}
-
-async function togglePin($: EngineInterface) {
-  const isShown = await isOnScreen($, GLANCE)
-  await $.ui.close({ id: GLANCE })
-  if (isShown) await $.store.delete(await pinKey($))
-  else await pin($)
+  await keep($, undefined)
 }
 
 async function collapse($: EngineInterface) {
@@ -269,6 +243,8 @@ async function goToAgents($: EngineInterface) {
 }
 
 async function stop($: EngineInterface, chats: Chat[]) {
+  // The button pressed is about to go with its line; the keyboard must not, or the list would close.
+  await $.ui.focus({ requestId: bandId, key: 'meter-chats' }).catch(() => undefined)
   await stopChats($, chats)
   // They take a moment to go.
   await $.clock.sleep(1000)
@@ -291,7 +267,8 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'vitals', description: 'Show how this Mac, this chat and your subagents are doing' })
-    await $.command.register({ name: 'subagents', description: 'Keep a small view of this chat\'s subagents open, or close it' })
+    // Versions 0.12 and 0.13 had a pane of its own for subagents.
+    await $.ui.close({ id: 'subagents' }).catch(() => undefined)
     await startAgents($)
     // A scripted run has nobody to show it to. A desktop chat starts out looking
     // the same, and is told apart when the app attaches, below.
@@ -303,7 +280,8 @@ export const register: Register = (on, options) => {
   on('session.attach', async ($, e, next) => {
     watch($)
     soon($, async () => {
-      if ((await isPinned($)) && !(await $.ui.panes()).some(p => p.id === GLANCE)) await pin($)
+      const at = await kept($)
+      if (at !== undefined && !(await $.ui.panes()).some(p => p.id === PANE)) await open($, at)
     })
 
     return next(e)
@@ -316,60 +294,9 @@ export const register: Register = (on, options) => {
     return { text: 'Opened in the side panel.' }
   })
 
-  on('command.run', { command: 'subagents' }, async $ => {
-    const wasShown = await isOnScreen($, GLANCE)
-    await togglePin($)
-
-    return { text: wasShown ? 'Closed the subagents view.' : 'The subagents view stays open until you close it.' }
-  })
-
   // Closed by hand, it stays closed.
-  on('ui.close', { id: GLANCE }, async ($, e, next) => {
-    if (e.origin.kind === 'person') await $.store.delete(await pinKey($))
-
-    return next(e)
-  })
-
-  on('ui.render', { component: 'Pane', requestId: GLANCE }, async ($, e) => {
-    drawnProbe[GLANCE] = await read($, probe)
-    const view = await read($, agentsView)
-    if (e.surface === 'terminal') return glance($.ui.resolve(e), undefined, view)
-    const { Box, Svg, Text } = $.ui.resolve(e)
-
-    return glance({ Box, Text }, Svg, view)
-  })
-
-  // While a card is open, a clear sheet over the conversation hears the click outside it.
-  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
-    if (e.surface !== 'desktop' || (await read($, expanded)).kind === null) return next(e)
-    const { Box, Client } = $.ui.resolve(e)
-    const { floatColumns, floatRows } = e.props
-
-    // Wider than the chat on both sides, since where the message box ends in it is not told; the app cuts the rest.
-    return (
-      <Box width={0}>
-        <Box position="absolute" anchor="above" right={-floatColumns} width={floatColumns * 2} height={floatRows}>
-          <Client key="cover" module="./cover.tsx" width="100%" height="100%" />
-        </Box>
-      </Box>
-    )
-  })
-
-  on('ui.message', { element: 'cover' }, async ($, e, next) => {
-    await collapse($)
-
-    return next(e)
-  })
-
-  // The wheel moves the list first, and only at its end whatever is around it.
-  on('ui.scroll', { component: 'AbovePrompt' }, async ($, e, next) => {
-    if (e.origin.kind !== 'person') return next(e)
-
-    return (await scrollOpen($, e.by)) ? {} : next(e)
-  })
-
-  on('prompt.edit', ($, e, next) => {
-    soon($, () => collapse($))
+  on('ui.close', { id: PANE }, async ($, e, next) => {
+    if (e.origin.kind === 'person') await keep($, undefined)
 
     return next(e)
   })
@@ -377,6 +304,13 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     // Being asked to draw is proof of somebody there, however the app attached.
     watch($)
+    // The app says when the keyboard has left this place, which any click elsewhere makes it do.
+    if (e.surface === 'desktop' && e.requestId !== 'above-prompt-draft') {
+      bandId = e.requestId
+      const isFocused = e.props.isFocused === true
+      if (wasFocused && !isFocused) soon($, () => collapse($))
+      wasFocused = isFocused
+    }
     const { sample, isAlerting, isStale } = await read($, shown)
     const view = await read($, agentsView)
     const tracked = activity(view)
@@ -494,30 +428,26 @@ export const register: Register = (on, options) => {
         ['heat', 'Heat', health.heat, battery(sample), sample.heat !== null],
         ['disk', 'Storage', health.storage, `${gb(sample.diskFree)} free`],
       ]
-      const listing = { most: windowsOf(opened.kind), from: opened.from ?? {}, move: async (list: List, by: number) => { await scrollList($, list, by) } }
       const overview = () => (
         <Box key="overview" flexDirection="column" gap="md" width="100%">
           {draw.kindsOf(view)}
-          {draw.chats(view, listing)}
-          {view.mine === null || view.mine.agents.length === 0 ? null : draw.agents(view, listing)}
+          {draw.chats(view)}
+          {view.mine === null || view.mine.agents.length === 0 ? null : draw.agents(view)}
         </Box>
       )
+
+      // A card too long for its place scrolls, row and all, from the top: there the row must come first to be seen.
+      const lines = { chats: view.chats.length + 4, agents: (view.mine?.agents.length ?? 0) + 1 }
+      const isLong = (opened.kind === 'chats' ? lines.chats : opened.kind === 'agents' ? lines.agents : opened.kind === 'all' ? lines.chats + lines.agents + 3 : 0) > FITS
 
       return (
         // The app numbers tooltips from the top and, at a redraw, opens again the number that was open. The row comes
         // first, drawn last, so that its numbers stay the same whatever opens above it.
-        <Box flexDirection="column-reverse" gap="md" width="100%">
+        <Box flexDirection={isLong ? 'column' : 'column-reverse'} gap="md" width="100%">
           <Box key="row" alignItems="center" gap="md" width="100%">
           {readings.map(p => meter(...p))}
           {chatsMeter()}
           {agentsMeter()}
-          {isNewChat ? null : (
-          <Box key="float" flexShrink={0} alignItems="center">
-            <Button key="pin" plain label="Keep subagents in view" onPress={() => press('pin', async () => soon($, () => togglePin($)))}>
-              <Svg source={iconSvg('float')} alt="" width={18} height={18} />
-            </Button>
-          </Box>
-          )}
           {isNewChat ? null : (
           <Box key="panel" flexShrink={0} alignItems="center">
             <Button key="why" plain label="Show or hide details" onPress={() => press('why', async () => soon($, () => toggle($)))}>
@@ -533,7 +463,7 @@ export const register: Register = (on, options) => {
           </Box>
           )}
           </Box>
-          {opened.kind === null || isNewChat ? null : opened.kind === 'all' ? overview() : opened.kind === 'agents' ? draw.agents(view, listing) : opened.kind === 'chats' ? draw.chats(view, listing) : card(opened.kind)}
+          {opened.kind === null || isNewChat ? null : opened.kind === 'all' ? overview() : opened.kind === 'agents' ? draw.agents(view) : opened.kind === 'chats' ? draw.chats(view) : card(opened.kind)}
         </Box>
       )
     }
@@ -577,9 +507,19 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    drawnProbe[PANE] = await read($, probe)
+    drawnProbe = await read($, probe)
+    const now: Seat = e.props.placement === 'widget' ? 'widget' : 'dock'
+    if (seat !== now) {
+      const isMoved = seat !== undefined
+      seat = now
+      if (isMoved) soon($, async () => { if ((await kept($)) !== undefined) await keep($, now) })
+    }
     const { sample, isStale } = await read($, shown)
     const tracked = await read($, agentsView)
+    if (now === 'widget' && e.surface !== 'terminal') {
+      const { Box, Svg, Text } = $.ui.resolve(e)
+      return glance({ Box, Svg, Text }, tracked)
+    }
     if (sample === null) {
       const { Text } = $.ui.resolve(e)
       return <Text dimColor>Taking the first reading…</Text>
@@ -635,8 +575,8 @@ export const register: Register = (on, options) => {
         tracked.mine === null ? null : (
           <Box key="Agents" flexDirection="column" gap="md" borderStyle="round">
             {draw.kindsOf(tracked)}
-            {draw.chats(tracked, {})}
-            {draw.agents(tracked, { isDetailed: true })}
+            {draw.chats(tracked)}
+            {draw.agents(tracked, true)}
           </Box>
         )
       const list = (mark: Mark, title: string, all: Group[]) =>
@@ -652,6 +592,7 @@ export const register: Register = (on, options) => {
 
       return (
         <Box flexDirection="column" gap="md">
+          <Box key="glance" flexDirection="column" borderStyle="round">{glance({ Box, Svg, Text }, tracked)}</Box>
           <Box alignItems="center" gap="sm">
             <Box flexShrink={0}><Svg source={badgeSvg(isStale ? null : BADGE[overall.capacity])} alt="" width={40} height={40} /></Box>
             <Box flexDirection="column" flexGrow={1} width={1}>
