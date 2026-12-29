@@ -1,13 +1,13 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
-import type { App, Chat, Check, Disk, Group, Level, Open, Sample, Shown, View } from '../types'
+import type { App, Chat, Check, Disk, Group, Level, Open, Pages, Sample, Shown, View } from '../types'
 import { SCRIPT, ago, assess, gb, label, nameOf, parse, request, verdict, worst } from './health'
 import { activity, chatState, figures, headline, how, othersText, refresh, reread, startAgents, trackAgents } from './agents'
 import { isSide, plainTitle } from './chats'
 import { glance } from './glance'
 import { graphs } from './graphs'
-import type { Go } from './graphs'
+import type { Go, Listing } from './graphs'
 import { BAR, FILL_WIDTH, agentsIconSvg, badgeSvg, barSvg, dotSvg, iconSvg, piecesSvg, ringSvg, stackSvg } from './meter'
 import type { Kind, Mark } from './meter'
 import { compact, running, spendOf, tokens } from './track'
@@ -25,11 +25,17 @@ const shown = atom(
 )
 const probe = atom({ plugin: 'vitals', key: 'probe' } as const, 0 as number, { shape: 'probe-1' })
 const expanded = atom({ plugin: 'vitals', key: 'expanded' } as const, { kind: null, at: 0 } as Open, { shape: 'expanded-2' })
+const pages = atom({ plugin: 'vitals', key: 'pages' } as const, {} as Pages, { shape: 'pages-1' })
 const disk = atom({ plugin: 'vitals', key: 'disk' } as const, null as Disk | null, { shape: 'disk-1' })
 const agentsView = atom({ plugin: 'vitals', key: 'agents' } as const, { now: 0, mine: null, chats: [], tokens: {} } as View, { shape: 'agents-3' })
 
-/** Lines of a card that the app shows without scrolling, along with the row. */
-const FITS = 11
+/**
+ * How many lines of a list a card shows. A card that fits is never scrolled by the app, which would scroll the row
+ * under it too; the heading, the captions, the arrows and the row itself take the other lines.
+ */
+const cardSize = (bodyRows: number) => (bodyRows <= 1 ? 7 : Math.max(2, Math.min(7, bodyRows - 9)))
+/** The same in the side panel, all of which the app has drawn again at each line it scrolls. */
+const PANE_SIZE = 10
 const LOOK_MS = 10_000
 const SAMPLE_MS = 30_000
 /** Past this a reading is shown as missing, never as current. */
@@ -196,7 +202,9 @@ async function measureDisk($: EngineInterface) {
 /** Opens one meter's card above the row; a second press on it closes it. */
 async function expand($: EngineInterface, kind: Kind | 'agents' | 'chats' | 'all') {
   const { sample } = await read($, shown)
-  const now = await update($, expanded, was => ({ ...was, kind: was.kind === kind ? null : kind, at: sample?.at ?? 0, from: {} }))
+  const now = await update($, expanded, was => ({ ...was, kind: was.kind === kind ? null : kind, at: sample?.at ?? 0 }))
+  // A card opens at its start.
+  await update($, pages, was => ({ ...was, 'card-chats': 0, 'card-agents': 0 }))
   if (now.kind === 'disk') $.clock.after(0, () => void measureDisk($))
   if (now.kind === 'chats' || now.kind === 'all') $.clock.after(0, () => void refresh($))
 }
@@ -256,6 +264,17 @@ const going = ($: EngineInterface): Go => ({
   agents: async () => soon($, () => goToAgents($)),
   stop: async chats => soon($, () => stop($, chats)),
 })
+
+/** The lists of one place, a card or the panel, each at the page it was turned to. */
+async function listing($: EngineInterface, place: 'card' | 'pane', size: number): Promise<Listing> {
+  const at = await read($, pages)
+
+  return {
+    size,
+    from: { chats: at[`${place}-chats`] ?? 0, agents: at[`${place}-agents`] ?? 0 },
+    turn: async (list, first) => { await update($, pages, was => ({ ...was, [`${place}-${list}`]: first })) },
+  }
+}
 
 async function ask($: EngineInterface) {
   const { sample } = await read($, shown)
@@ -428,22 +447,19 @@ export const register: Register = (on, options) => {
         ['heat', 'Heat', health.heat, battery(sample), sample.heat !== null],
         ['disk', 'Storage', health.storage, `${gb(sample.diskFree)} free`],
       ]
+      const lists = await listing($, 'card', cardSize(e.props.scroll.bodyRows))
       const overview = () => (
         <Box key="overview" flexDirection="column" gap="md" width="100%">
           {draw.kindsOf(view)}
-          {draw.chats(view)}
-          {view.mine === null || view.mine.agents.length === 0 ? null : draw.agents(view)}
+          {draw.chats(view, { ...lists, size: 3, isBrief: true })}
+          {view.mine === null || view.mine.agents.length === 0 ? null : draw.agents(view, { ...lists, size: 2, isBrief: true })}
         </Box>
       )
-
-      // A card too long for its place scrolls, row and all, from the top: there the row must come first to be seen.
-      const lines = { chats: view.chats.length + 4, agents: (view.mine?.agents.length ?? 0) + 1 }
-      const isLong = (opened.kind === 'chats' ? lines.chats : opened.kind === 'agents' ? lines.agents : opened.kind === 'all' ? lines.chats + lines.agents + 3 : 0) > FITS
 
       return (
         // The app numbers tooltips from the top and, at a redraw, opens again the number that was open. The row comes
         // first, drawn last, so that its numbers stay the same whatever opens above it.
-        <Box flexDirection={isLong ? 'column' : 'column-reverse'} gap="md" width="100%">
+        <Box flexDirection="column-reverse" gap="md" width="100%">
           <Box key="row" alignItems="center" gap="md" width="100%">
           {readings.map(p => meter(...p))}
           {chatsMeter()}
@@ -463,7 +479,7 @@ export const register: Register = (on, options) => {
           </Box>
           )}
           </Box>
-          {opened.kind === null || isNewChat ? null : opened.kind === 'all' ? overview() : opened.kind === 'agents' ? draw.agents(view) : opened.kind === 'chats' ? draw.chats(view) : card(opened.kind)}
+          {opened.kind === null || isNewChat ? null : opened.kind === 'all' ? overview() : opened.kind === 'agents' ? draw.agents(view, lists) : opened.kind === 'chats' ? draw.chats(view, lists) : card(opened.kind)}
         </Box>
       )
     }
@@ -571,12 +587,13 @@ export const register: Register = (on, options) => {
         )
       }
       const draw = graphs({ Box, Button, Svg, Text }, going($), { isPane: true })
+      const lists = await listing($, 'pane', PANE_SIZE)
       const agentsSection = () =>
         tracked.mine === null ? null : (
           <Box key="Agents" flexDirection="column" gap="md" borderStyle="round">
             {draw.kindsOf(tracked)}
-            {draw.chats(tracked)}
-            {draw.agents(tracked, true)}
+            {draw.chats(tracked, lists)}
+            {draw.agents(tracked, lists, true)}
           </Box>
         )
       const list = (mark: Mark, title: string, all: Group[]) =>

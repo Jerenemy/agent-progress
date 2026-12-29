@@ -204,26 +204,68 @@ test('one button, one panel: made small it shows only the subagents, and it come
   await band.unmount()
 })
 
-test('long lists are left to the app to scroll, with the row above them', async ($, on) => {
-  const many = Array.from({ length: 200 }, (_, i) => ({ id: `a${i}`, type: 'Explore', description: `job ${i}.`, status: 'completed', kind: 'local_agent', taskStatus: 'running', label: '', startTime: 1000 - i, cwd: '/', tokenCount: 0, tokenSamples: [], hasRow: true, usage: [] }) as unknown as AgentInfo)
-  let agents = many.slice(0, 5)
-  world(on, () => agents)
-  const moved: number[] = []
-  on('ui.scroll', (_, e) => (moved.push((e as { offset: number }).offset), {}) as never)
+test('a long list turns pages, so that the row stays under it and a panel stays light', async ($, on) => {
+  const many = Array.from({ length: 20 }, (_, i) => ({ id: `a${i}`, type: 'Explore', description: `job ${i}.`, status: 'completed', kind: 'local_agent', taskStatus: 'running', label: '', startTime: 1000 - i, cwd: '/', tokenCount: 0, tokenSamples: [], hasRow: true, usage: [] }) as unknown as AgentInfo)
+  const { store, clock } = world(on, () => many)
+  sampled(store)
+  await $.session.attach({ surface: 'desktop', clientId: 'app' })
+  await clock.advance(100)
   await $.turn.complete(tick)
+  const jobs = (text: string) => [...new Set([...text.matchAll(/job (\d+)\./g)].map(m => Number(m[1])))].sort((a, b) => a - b)
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
   const band = await $.ui.mount(BAND)
-  const text = async () => JSON.stringify(await band.drawn())
+  const card = async () => {
+    const text = JSON.stringify(await band.drawn())
+    // The row is always the first child of a column drawn from its foot.
+    expect(text).toContain('"flexDirection":"column-reverse"')
+    return jobs(text.slice(text.indexOf('list-agents')))
+  }
   await band.press({ key: 'meter-agents' })
-  expect(await text()).toContain('"flexDirection":"column-reverse"')
-  agents = many
-  await $.turn.complete(tick)
-  const long = await text()
-  expect(long).not.toContain('"flexDirection":"column-reverse"')
-  for (const words of ['job 0.', 'job 59.', '+140 earlier']) expect(long).toContain(words)
-  // A scroll goes to the app exactly as it came: answering it here would pull the list back.
-  await $.ui.scroll({ component: 'AbovePrompt', requestId: 'above-prompt', offset: 3, by: 3, bodyRows: 15, contentRows: 70, origin: { kind: 'person' } } as never)
-  expect(moved).toEqual([3])
+  expect(await card()).toEqual(range(0, 6))
+  await band.press({ key: 'agents-prev' })
+  expect(await card()).toEqual(range(0, 6))
+  await band.press({ key: 'agents-next' })
+  expect(await card()).toEqual(range(7, 13))
+  await band.press({ key: 'agents-next' })
+  expect(await card()).toEqual(range(13, 19))
+  expect(JSON.stringify(await band.drawn())).toContain('14–20 of 20')
+  // At the end both arrows are still there: a press on one that went would close the card.
+  await band.press({ key: 'agents-next' })
+  expect(await card()).toEqual(range(13, 19))
+  // Opened again it starts over.
+  await band.press({ key: 'meter-agents' })
+  await band.press({ key: 'meter-agents' })
+  expect(await card()).toEqual(range(0, 6))
+  // The view of everything has no arrows and says what it leaves out.
+  await band.press({ key: 'unfold' })
+  await band.press({ key: 'unfold' })
+  const all = JSON.stringify(await band.drawn())
+  expect([all.includes('Subagents · 2 of 20'), all.includes('agents-next')]).toEqual([true, false])
   await band.unmount()
+
+  const pane = await $.ui.mount({
+    plugin: 'vitals', surface: 'desktop', component: 'Pane', requestId: 'vitals',
+    props: { title: 'Vitals', isFocused: false, bodyColumns: 40, placement: 'dock', ...view },
+  })
+  const list = async () => { const text = JSON.stringify(await pane.drawn()); return jobs(text.slice(text.indexOf('list-agents'))) }
+  expect(await list()).toEqual(range(0, 9))
+  await pane.press({ key: 'agents-next' })
+  expect(await list()).toEqual(range(10, 19))
+  await pane.unmount()
+})
+
+test('a low window gets a shorter page', async ($, on) => {
+  const chat = (i: number) => `C\t${JSON.stringify({ sessionId: `m${i}`, name: `Project ${i}`, status: 'idle', hostSessionId: `local_${i}`, pid: 20 })}\n`
+  world(on, () => [], Array.from({ length: 12 }, (_, i) => chat(i)).join(''))
+  await $.turn.complete(tick)
+  const count = async (bodyRows: number) => {
+    const band = await $.ui.mount({ ...BAND, props: { ...BAND.props, scroll: { offset: 0, bodyRows } } })
+    if (!JSON.stringify(await band.drawn()).includes('list-chats')) await band.press({ key: 'meter-chats' })
+    const n = (await band.findAll({ type: 'Button' })).filter(b => String(b.key).startsWith('go-')).length
+    await band.unmount()
+    return n
+  }
+  expect([await count(16), await count(12), await count(5), await count(1)]).toEqual([7, 3, 2, 7])
 })
 
 test('side chats stand apart from main ones', async ($, on) => {
@@ -235,12 +277,17 @@ test('side chats stand apart from main ones', async ($, on) => {
   await band.press({ key: 'meter-chats' })
   const text = async () => JSON.stringify(await band.drawn())
   const keys = async () => (await band.findAll({ type: 'Button' })).map(b => String(b.key)).filter(k => /^go-/.test(k)).map(k => k.slice(3))
+  await band.press({ key: 'chats-next' })
   const drawn = await text()
+  await band.press({ key: 'chats-prev' })
   const [main, side] = [drawn.indexOf('Main chats · 7'), drawn.indexOf('Side chats (/btw) · 5')]
-  expect(main > 0 && side > main && drawn.indexOf('Project 0') < side && drawn.indexOf('question 0') > side).toBe(true)
+  expect(main > 0 && side > main && drawn.indexOf('Project 5') < side && drawn.indexOf('question 0') > side).toBe(true)
   // The heading says it, so the names need not.
   expect(drawn).not.toContain('btw: ')
-  expect(await keys()).toEqual(['m0', 'm1', 'm2', 'm3', 'm4', 'm5', 's0', 's1', 's2', 's3', 's4'])
+  // This chat has no press of its own; the page ends where the side chats begin.
+  expect(await keys()).toEqual(['m0', 'm1', 'm2', 'm3', 'm4', 'm5'])
+  await band.press({ key: 'chats-next' })
+  expect(await keys()).toEqual(['m4', 'm5', 's0', 's1', 's2', 's3', 's4'])
   await band.unmount()
 })
 

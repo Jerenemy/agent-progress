@@ -7,6 +7,9 @@ import { count, span } from './track'
 const INK = { done: 'success', failed: 'error', stopped: 'inactive' } as const
 const ENDED = { done: 'Done', failed: 'Failed', stopped: 'Stopped' } as const
 
+/** The running ones come first, so what is left out has ended or is one of very many. */
+const MOST = 12
+
 /** The newest group of this chat's subagents. It stays after it has finished, until the next one starts. */
 export const newest = (c: Chat | null): AgentRow[] => {
   const rank = (a: AgentRow) => (a.status === 'running' ? 0 : 1)
@@ -45,7 +48,7 @@ export function glance({ Box, Svg, Text }: Pick<ElementTable<'desktop'>, 'Box' |
         </Box>
         {aside === '' ? null : <Box flexShrink={0}><Text dimColor tabular>{aside}</Text></Box>}
       </Box>
-      {rows.map(a => (
+      {rows.slice(0, MOST).map(a => (
         <Box key={a.id} flexDirection="column" width="100%">
           <Box alignItems="center" gap="xs" width="100%">
             {mark(a.status)}
@@ -59,6 +62,7 @@ export function glance({ Box, Svg, Text }: Pick<ElementTable<'desktop'>, 'Box' |
           ) : null}
         </Box>
       ))}
+      {rows.length > MOST ? <Text dimColor size="caption">{`+${rows.length - MOST} more`}</Text> : null}
     </Box>
   )
 }

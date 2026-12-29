@@ -1,6 +1,6 @@
 import type { ElementTable, RenderElement } from 'claude-code'
 
-import type { AgentRow, Chat, View } from '../types'
+import type { AgentRow, Chat, Pages, View } from '../types'
 import { chatState, how } from './agents'
 import { isSide, plainTitle } from './chats'
 import { FILL_WIDTH, SHADES, dotSvg, iconSvg, lineSvg, markSvg, stackSvg } from './meter'
@@ -45,8 +45,20 @@ export type Go = { chat: (host: string) => Promise<void>; agents: () => Promise<
  */
 export type Place = { isPane?: boolean }
 
-/** The app scrolls a card or a panel itself, and draws all of it again at each step: past this a list would drag. */
-const MOST = 60
+/**
+ * Which lines of a long list to draw. The app has all of a panel drawn again at each line it scrolls, so a long
+ * list there would drag; and a card that scrolled would take the row under it along.
+ */
+export type Listing = {
+  size: number
+  from: Pages
+  turn: (list: string, first: number) => Promise<void>
+  /** The first lines alone, for the view that shows everything at once. */
+  isBrief?: boolean
+}
+
+/** Where a page starts: the last one is kept full. */
+export const firstOf = (from: number, total: number, size: number) => Math.max(0, Math.min(from, total - size))
 
 /** Every list in the mod is these same lines: a sign, a name, a bar and a figure. */
 export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>, 'Box' | 'Button' | 'Svg' | 'Text'>, go: Go, { isPane = false }: Place = {}) {
@@ -86,6 +98,26 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
       <Box key={`line-${key}`} alignItems="center" gap="xs" {...hover}>
         <Box flexDirection="column" flexGrow={1} width={1}>{pressable}</Box>
         <Box flexShrink={0} width="8%" justifyContent="flex-end">{end}</Box>
+      </Box>
+    )
+  }
+
+  /** "8–14 of 23" and its two arrows. Both always stay: were the one pressed to go, the keyboard would go with it. */
+  const pager = (list: string, first: number, total: number, { size, turn }: Listing): RenderElement => {
+    const arrow = (way: 'prev' | 'next') => {
+      const to = firstOf(first + (way === 'next' ? size : -size), total, size)
+      const label = way === 'next' ? 'Show the next' : 'Show the ones before'
+      return (
+        <Button key={`${list}-${way}`} plain label={label} onPress={async () => { if (to !== first) await turn(list, to) }}>
+          <Box paddingX="sm"><Text bold dimColor={to === first}>{way === 'next' ? '▼' : '▲'}</Text></Box>
+        </Button>
+      )
+    }
+    return (
+      <Box key={`pager-${list}`} alignItems="center" gap="xs">
+        <Text dimColor size="caption" tabular>{`${first + 1}–${Math.min(total, first + size)} of ${total}`}</Text>
+        {arrow('prev')}
+        {arrow('next')}
       </Box>
     )
   }
@@ -130,7 +162,7 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
   }
 
   /** One bar a chat, the busy ones first; side chats (/btw) under a heading of their own. */
-  const chats = (v: View): RenderElement => {
+  const chats = (v: View, listing: Listing): RenderElement => {
     const all = v.chats.map(c => {
       const n = v.tokens[c.id]
       const all = n === undefined ? undefined : add(n.own, n.agents)
@@ -149,8 +181,12 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
     const groups = (['main', 'side'] as const).map(list => {
       return { list, rows: all.filter(x => isSide(x.c) === (list === 'side')) }
     })
-    const hasSide = groups.some(g => g.list === 'side' && g.rows.length > 0)
-    const idle = v.chats.filter(c => canStop(c, v.mine?.id))
+    const { size, from, isBrief = false } = listing
+    const first = isBrief ? 0 : firstOf(from.chats ?? 0, all.length, size)
+    const page = new Set((isBrief ? all : groups.flatMap(g => g.rows)).slice(first, first + size))
+    const isPaged = !isBrief && all.length > size
+    const hasSide = !isBrief && groups.some(g => g.list === 'side' && g.rows.length > 0)
+    const idle = isBrief ? [] : v.chats.filter(c => canStop(c, v.mine?.id))
     const stop = (key: string, label: string, words: string, which: Chat[]) => (
       <Button key={key} plain label={label} onPress={() => go.stop(which)}>
         <Box><Text dimColor size="caption">{words}</Text></Box>
@@ -158,13 +194,13 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
     )
     return (
       <Box key="list-chats" flexDirection="column" gap="xs">
-        {head('chat', 'Chats', both(all.reduce((n, x) => n + x.total, 0), all.reduce((n, x) => n + x.usd, 0)))}
-        {hint(all.map(({ c, agents }) => ({ key: c.id, more: about(c, agents) })))}
+        {head('chat', isBrief && all.length > size ? `Chats · ${size} of ${all.length}` : 'Chats', both(all.reduce((n, x) => n + x.total, 0), all.reduce((n, x) => n + x.usd, 0)))}
+        {hint([...page].map(({ c, agents }) => ({ key: c.id, more: about(c, agents) })))}
         {groups.map(({ list, rows }) =>
-          rows.length === 0 ? null : (
-            <Box key={`chats-${list}`} flexDirection="column" gap="xs" {...(list === 'side' ? { marginTop: 'sm' as const } : {})}>
+          !rows.some(x => page.has(x)) ? null : (
+            <Box key={`chats-${list}`} flexDirection="column" gap="xs" {...(list === 'side' && isPane ? { marginTop: 'sm' as const } : {})}>
               {hasSide ? <Text bold dimColor size="caption">{`${list === 'main' ? 'Main chats' : 'Side chats (/btw)'} · ${rows.length}`}</Text> : null}
-              {rows.map(({ c, total, usd, agents }) =>
+              {rows.filter(x => page.has(x)).map(({ c, total, usd, agents }) =>
                 bar({
                   key: c.id, sign: markSvg(c.isWaiting ? 'waiting' : isActive(c) ? 'running' : 'idle'), name: name(c),
                   share: (total / top) * 100, color: INK, figure: amount(total), cost: money(usd),
@@ -176,25 +212,30 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
             </Box>
           ),
         )}
-        {idle.length > 1 ? (
-          <Box justifyContent="flex-end">{stop('stop-idle', `Stop all ${idle.length} idle chats`, `Stop all ${idle.length} idle`, idle)}</Box>
+        {isPaged || idle.length > 1 ? (
+          <Box key="chats-foot" alignItems="center" width="100%">
+            <Box flexGrow={1}>{isPaged ? pager('chats', first, all.length, listing) : null}</Box>
+            {idle.length > 1 ? stop('stop-idle', `Stop all ${idle.length} idle chats`, `Stop all ${idle.length} idle`, idle) : null}
+          </Box>
         ) : null}
       </Box>
     )
   }
 
   /** One bar for each of this chat's subagents, the running ones first. */
-  const agents = (v: View, isDetailed = false): RenderElement => {
+  const agents = (v: View, listing: Listing, isDetailed = false): RenderElement => {
     const rows = [...(v.mine?.agents ?? [])].sort(
       (a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.startedAt - a.startedAt,
     )
-    const shown = rows.slice(0, MOST)
+    const { size, from, isBrief = false } = listing
+    const first = isBrief ? 0 : firstOf(from.agents ?? 0, rows.length, size)
+    const shown = rows.slice(first, first + size)
     const top = Math.max(1, ...rows.map(a => tokens(spendOf(a))))
     const time = (a: AgentRow) => span((a.endedAt ?? v.now) - a.startedAt)
     const about = (a: AgentRow) => [a.task, `${said[a.status]} · ${time(a)}`, ...(a.status === 'running' ? [how(a)] : [])]
     return (
       <Box key="list-agents" flexDirection="column" gap="xs">
-        {head('agents', 'Subagents', both(rows.reduce((n, a) => n + tokens(spendOf(a)), 0), rows.reduce((n, a) => n + spendOf(a).usd, 0)))}
+        {head('agents', isBrief && rows.length > size ? `Subagents · ${size} of ${rows.length}` : 'Subagents', both(rows.reduce((n, a) => n + tokens(spendOf(a)), 0), rows.reduce((n, a) => n + spendOf(a).usd, 0)))}
         {rows.length === 0 ? <Text dimColor size="caption">None yet</Text> : null}
         {rows.length === 0 ? null : hint(shown.map(a => ({ key: a.id, more: about(a) })))}
         {shown.map(a =>
@@ -204,7 +245,7 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
             ...(isDetailed && a.status === 'running' ? { under: how(a) } : {}),
           }),
         )}
-        {rows.length > MOST ? <Text dimColor size="caption">{`+${rows.length - MOST} earlier`}</Text> : null}
+        {!isBrief && rows.length > size ? pager('agents', first, rows.length, listing) : null}
       </Box>
     )
   }
