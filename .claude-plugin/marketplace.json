@@ -1,11 +1,18 @@
 {
   "name": "claude-mods",
-  "owner": { "name": "Jerenemy" },
+  "owner": {
+    "name": "Jerenemy"
+  },
   "plugins": [
     {
       "name": "agent-progress",
       "source": "./agent-progress",
-      "description": "A progress bar above the prompt tracking every subagent in use"
+      "description": "Superseded by vitals, which now includes this subagent tracker"
+    },
+    {
+      "name": "vitals",
+      "source": "./vitals",
+      "description": "One slim row: whether this Mac is overloaded and why, plus subagents and usage across all chats"
     }
   ]
 }

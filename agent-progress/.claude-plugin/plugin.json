@@ -1,6 +1,6 @@
 {
   "name": "agent-progress",
-  "version": "0.1.0",
-  "description": "A progress bar above the prompt tracking every subagent in use",
+  "version": "0.2.0",
+  "description": "Live subagent tracker for every chat on this Mac, with tokens and estimated cost",
   "types": "./types/index.d.ts"
 }
