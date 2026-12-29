@@ -276,6 +276,14 @@ async function listing($: EngineInterface, place: 'card' | 'pane', size: number)
   }
 }
 
+/** From the view of everything to one whole list. The button pressed goes with that view, so the keyboard moves first. */
+async function showAll($: EngineInterface, list: 'chats' | 'agents') {
+  await $.ui.focus({ requestId: bandId, key: `meter-${list}` }).catch(() => undefined)
+  await expand($, list)
+}
+
+const FEW = 6
+
 async function ask($: EngineInterface) {
   const { sample } = await read($, shown)
   if (sample !== null) await $.prompt.submit({ text: request(sample, assess(sample)), asUser: true })
@@ -451,8 +459,8 @@ export const register: Register = (on, options) => {
       const overview = () => (
         <Box key="overview" flexDirection="column" gap="md" width="100%">
           {draw.kindsOf(view)}
-          {draw.chats(view, { ...lists, size: 3, isBrief: true })}
-          {view.mine === null || view.mine.agents.length === 0 ? null : draw.agents(view, { ...lists, size: 2, isBrief: true })}
+          {draw.chats(view, { ...lists, size: 3, isBrief: true, showAll: list => showAll($, list) })}
+          {view.mine === null || view.mine.agents.length === 0 ? null : draw.agents(view, { ...lists, size: 2, isBrief: true, showAll: list => showAll($, list) })}
         </Box>
       )
 
@@ -532,9 +540,13 @@ export const register: Register = (on, options) => {
     }
     const { sample, isStale } = await read($, shown)
     const tracked = await read($, agentsView)
+    const turned = await read($, pages)
+    const isOpen = (list: string) => turned[`more-${list}`] === 1
+    const flip = async (list: string) => { await update($, pages, was => ({ ...was, [`more-${list}`]: was[`more-${list}`] === 1 ? 0 : 1 })) }
+    const newestOf = { isOpen: isOpen('glance'), flip: () => flip('glance') }
     if (now === 'widget' && e.surface !== 'terminal') {
-      const { Box, Svg, Text } = $.ui.resolve(e)
-      return glance({ Box, Svg, Text }, tracked)
+      const { Box, Button, Svg, Text } = $.ui.resolve(e)
+      return glance({ Box, Button, Svg, Text }, tracked, newestOf)
     }
     if (sample === null) {
       const { Text } = $.ui.resolve(e)
@@ -601,15 +613,19 @@ export const register: Register = (on, options) => {
           <Box key={title} flexDirection="column" gap="sm" borderStyle="round">
             {head(mark, title, String(all.length))}
             <Box flexDirection="column" gap="xs">
-              {all.slice(0, 6).map(g => row(g.id, null, g.name, `${gb(g.mem)} · ${ago(g.seconds)}`))}
-              {all.length > 6 ? <Text dimColor>{`and ${all.length - 6} more`}</Text> : null}
+              {all.slice(0, isOpen(title) ? all.length : FEW).map(g => row(g.id, null, g.name, `${gb(g.mem)} · ${ago(g.seconds)}`))}
+              {all.length > FEW ? (
+                <Button key={`more-${title}`} plain label={isOpen(title) ? 'Show fewer' : `Show all ${all.length}`} onPress={() => flip(title)}>
+                  <Box><Text dimColor>{isOpen(title) ? 'Show fewer' : `and ${all.length - FEW} more`}</Text></Box>
+                </Button>
+              ) : null}
             </Box>
           </Box>
         )
 
       return (
         <Box flexDirection="column" gap="md">
-          <Box key="glance" flexDirection="column" borderStyle="round">{glance({ Box, Svg, Text }, tracked)}</Box>
+          <Box key="glance" flexDirection="column" borderStyle="round">{glance({ Box, Button, Svg, Text }, tracked, { ...newestOf, isSteady: true })}</Box>
           <Box alignItems="center" gap="sm">
             <Box flexShrink={0}><Svg source={badgeSvg(isStale ? null : BADGE[overall.capacity])} alt="" width={40} height={40} /></Box>
             <Box flexDirection="column" flexGrow={1} width={1}>
@@ -676,8 +692,8 @@ export const register: Register = (on, options) => {
       all.length === 0 ? null : (
         <Box key={title} flexDirection="column" gap="sm">
           <Text bold>{`${title} (${all.length})`}</Text>
-          {all.slice(0, 6).map(g => line(g.id, g.name, `${gb(g.mem)} · ${ago(g.seconds)}`))}
-          {all.length > 6 ? <Text dimColor>{`and ${all.length - 6} more`}</Text> : null}
+          {all.slice(0, isOpen(title) ? all.length : FEW).map(g => line(g.id, g.name, `${gb(g.mem)} · ${ago(g.seconds)}`))}
+          {all.length > FEW ? <Button key={`more-${title}`} plain label={isOpen(title) ? 'Show fewer' : `and ${all.length - FEW} more`} onPress={() => flip(title)} /> : null}
         </Box>
       )
 

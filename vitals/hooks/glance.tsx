@@ -29,8 +29,11 @@ export function summary(rows: AgentRow[]): { state: AgentRow['status'] | 'none';
   return { state: 'done', title: rows.length === 1 ? 'Finished' : `All ${rows.length} finished`, aside: took }
 }
 
+/** `isSteady`: one line for each, whatever it does, so that what stands below never shifts. */
+export type Glance = { isOpen: boolean; flip: () => Promise<void>; isSteady?: boolean }
+
 /** This chat's subagents and nothing else: the head of the panel, and all there is of it once made small. */
-export function glance({ Box, Svg, Text }: Pick<ElementTable<'desktop'>, 'Box' | 'Svg' | 'Text'>, v: View): RenderElement {
+export function glance({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>, 'Box' | 'Button' | 'Svg' | 'Text'>, v: View, { isOpen, flip, isSteady = false }: Glance): RenderElement {
   const rows = newest(v.mine)
   const { state, title, aside } = summary(rows)
   const mark = (status: AgentRow['status']) => (
@@ -48,7 +51,7 @@ export function glance({ Box, Svg, Text }: Pick<ElementTable<'desktop'>, 'Box' |
         </Box>
         {aside === '' ? null : <Box flexShrink={0}><Text dimColor tabular>{aside}</Text></Box>}
       </Box>
-      {rows.slice(0, MOST).map(a => (
+      {rows.slice(0, isOpen ? rows.length : MOST).map(a => (
         <Box key={a.id} flexDirection="column" width="100%">
           <Box alignItems="center" gap="xs" width="100%">
             {mark(a.status)}
@@ -57,12 +60,16 @@ export function glance({ Box, Svg, Text }: Pick<ElementTable<'desktop'>, 'Box' |
               <Text dimColor tabular>{a.status === 'running' ? span(v.now - a.startedAt) : ENDED[a.status]}</Text>
             </Box>
           </Box>
-          {a.status === 'running' && a.doing !== undefined ? (
-            <Box paddingLeft={2}><Text dimColor size="caption" wrap="truncate-end">{a.doing}</Text></Box>
+          {a.status === 'running' && !isSteady ? (
+            <Box paddingLeft={2}><Text dimColor size="caption" wrap="truncate-end">{a.doing ?? 'Working'}</Text></Box>
           ) : null}
         </Box>
       ))}
-      {rows.length > MOST ? <Text dimColor size="caption">{`+${rows.length - MOST} more`}</Text> : null}
+      {rows.length > MOST ? (
+        <Button key="more-glance" plain label={isOpen ? 'Show fewer' : `Show all ${rows.length}`} onPress={flip}>
+          <Box><Text dimColor size="caption">{isOpen ? 'Show fewer' : `and ${rows.length - MOST} more`}</Text></Box>
+        </Button>
+      ) : null}
     </Box>
   )
 }

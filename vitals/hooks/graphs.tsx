@@ -55,6 +55,8 @@ export type Listing = {
   turn: (list: string, first: number) => Promise<void>
   /** The first lines alone, for the view that shows everything at once. */
   isBrief?: boolean
+  /** From there to the whole list. */
+  showAll?: (list: 'chats' | 'agents') => Promise<void>
 }
 
 /** Where a page starts: the last one is kept full. */
@@ -102,7 +104,7 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
     )
   }
 
-  /** "8–14 of 23" and its two arrows. Both always stay: were the one pressed to go, the keyboard would go with it. */
+  /** "8–14 of 23" and its two arrows: at the foot of a card, which grows upward, at the head of a list in the panel, which grows down. Both always stay: were the one pressed to go, the keyboard would go with it. */
   const pager = (list: string, first: number, total: number, { size, turn }: Listing): RenderElement => {
     const arrow = (way: 'prev' | 'next') => {
       const to = firstOf(first + (way === 'next' ? size : -size), total, size)
@@ -122,10 +124,19 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
     )
   }
 
-  const head = (mark: Mark, title: string, figure: string): RenderElement => (
+  /** What a brief list leaves out, and the way to it. */
+  const rest = (list: 'chats' | 'agents', total: number, { size, isBrief = false, showAll }: Listing): RenderElement | null =>
+    !isBrief || total <= size || showAll === undefined ? null : (
+      <Button key={`more-${list}`} plain label={`Show all ${total}`} onPress={() => showAll(list)}>
+        <Box><Text dimColor size="caption">{`and ${total - size} more`}</Text></Box>
+      </Button>
+    )
+
+  const head = (mark: Mark, title: string, figure: string, more: RenderElement | null = null): RenderElement => (
     <Box key={`head-${title}`} alignItems="center" gap="xs">
       <Box flexShrink={0}><Svg source={iconSvg(mark)} alt="" width={18} height={18} /></Box>
       <Box flexGrow={1} width={1}><Text bold wrap="truncate-end">{title}</Text></Box>
+      {more === null ? null : <Box flexShrink={0}>{more}</Box>}
       <Box flexShrink={0}><Text bold tabular>{figure}</Text></Box>
     </Box>
   )
@@ -194,10 +205,12 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
     )
     return (
       <Box key="list-chats" flexDirection="column" gap="xs">
-        {head('chat', isBrief && all.length > size ? `Chats · ${size} of ${all.length}` : 'Chats', both(all.reduce((n, x) => n + x.total, 0), all.reduce((n, x) => n + x.usd, 0)))}
+        {head('chat', 'Chats', both(all.reduce((n, x) => n + x.total, 0), all.reduce((n, x) => n + x.usd, 0)), rest('chats', all.length, listing))}
+        {isPaged && isPane ? pager('chats', first, all.length, listing) : null}
         {hint([...page].map(({ c, agents }) => ({ key: c.id, more: about(c, agents) })))}
         {groups.map(({ list, rows }) =>
-          !rows.some(x => page.has(x)) ? null : (
+          // Where pages turn, both headings stay on every page, so that each page is as tall as the last.
+          rows.length === 0 || (!isPaged && !rows.some(x => page.has(x))) ? null : (
             <Box key={`chats-${list}`} flexDirection="column" gap="xs" {...(list === 'side' && isPane ? { marginTop: 'sm' as const } : {})}>
               {hasSide ? <Text bold dimColor size="caption">{`${list === 'main' ? 'Main chats' : 'Side chats (/btw)'} · ${rows.length}`}</Text> : null}
               {rows.filter(x => page.has(x)).map(({ c, total, usd, agents }) =>
@@ -212,9 +225,9 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
             </Box>
           ),
         )}
-        {isPaged || idle.length > 1 ? (
+        {(isPaged && !isPane) || idle.length > 1 ? (
           <Box key="chats-foot" alignItems="center" width="100%">
-            <Box flexGrow={1}>{isPaged ? pager('chats', first, all.length, listing) : null}</Box>
+            <Box flexGrow={1}>{isPaged && !isPane ? pager('chats', first, all.length, listing) : null}</Box>
             {idle.length > 1 ? stop('stop-idle', `Stop all ${idle.length} idle chats`, `Stop all ${idle.length} idle`, idle) : null}
           </Box>
         ) : null}
@@ -230,22 +243,25 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
     const { size, from, isBrief = false } = listing
     const first = isBrief ? 0 : firstOf(from.agents ?? 0, rows.length, size)
     const shown = rows.slice(first, first + size)
+    const isPaged = !isBrief && rows.length > size
     const top = Math.max(1, ...rows.map(a => tokens(spendOf(a))))
     const time = (a: AgentRow) => span((a.endedAt ?? v.now) - a.startedAt)
     const about = (a: AgentRow) => [a.task, `${said[a.status]} · ${time(a)}`, ...(a.status === 'running' ? [how(a)] : [])]
     return (
       <Box key="list-agents" flexDirection="column" gap="xs">
-        {head('agents', isBrief && rows.length > size ? `Subagents · ${size} of ${rows.length}` : 'Subagents', both(rows.reduce((n, a) => n + tokens(spendOf(a)), 0), rows.reduce((n, a) => n + spendOf(a).usd, 0)))}
+        {head('agents', 'Subagents', both(rows.reduce((n, a) => n + tokens(spendOf(a)), 0), rows.reduce((n, a) => n + spendOf(a).usd, 0)), rest('agents', rows.length, listing))}
+        {isPaged && isPane ? pager('agents', first, rows.length, listing) : null}
         {rows.length === 0 ? <Text dimColor size="caption">None yet</Text> : null}
         {rows.length === 0 ? null : hint(shown.map(a => ({ key: a.id, more: about(a) })))}
         {shown.map(a =>
           bar({
             key: a.id, sign: markSvg(a.status), name: a.task, share: (tokens(spendOf(a)) / top) * 100, color: INK, figure: amount(tokens(spendOf(a))), cost: money(spendOf(a).usd), onPress: go.agents,
             more: about(a),
-            ...(isDetailed && a.status === 'running' ? { under: how(a) } : {}),
+            // Every line has one, or the panel would shift whenever a subagent ends.
+            ...(isDetailed ? { under: a.status === 'running' ? how(a) : `${said[a.status]} · ${time(a)}` } : {}),
           }),
         )}
-        {!isBrief && rows.length > size ? pager('agents', first, rows.length, listing) : null}
+        {isPaged && !isPane ? pager('agents', first, rows.length, listing) : null}
       </Box>
     )
   }

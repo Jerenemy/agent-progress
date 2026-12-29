@@ -54,7 +54,7 @@ export type Disk = { at: number; parts: { name: string; bytes: number }[] }
 /** Which meter is open above the row, and the reading it was opened on. */
 export type Open = { kind: 'cpu' | 'memory' | 'heat' | 'disk' | 'agents' | 'chats' | 'all' | null; at: number; /** The button pressed last: it keeps the focus, and the app would show its tooltip again at every redraw. */ last?: string }
 
-/** The first line shown of each list that is longer than its page, by place and list. */
+/** The first line shown of each list that is longer than its page, by place and list; `more-<list>` is 1 where the rest was asked for. */
 export type Pages = Record<string, number>
 
 export type Spend = { input: number; output: number; cacheRead: number; cacheWrite: number; usd: number }

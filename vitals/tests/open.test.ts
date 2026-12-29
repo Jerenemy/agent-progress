@@ -236,11 +236,13 @@ test('a long list turns pages, so that the row stays under it and a panel stays 
   await band.press({ key: 'meter-agents' })
   await band.press({ key: 'meter-agents' })
   expect(await card()).toEqual(range(0, 6))
-  // The view of everything has no arrows and says what it leaves out.
+  // The view of everything has no arrows: it says what it leaves out, and leads there.
   await band.press({ key: 'unfold' })
   await band.press({ key: 'unfold' })
   const all = JSON.stringify(await band.drawn())
-  expect([all.includes('Subagents · 2 of 20'), all.includes('agents-next')]).toEqual([true, false])
+  expect([all.includes('and 18 more'), all.includes('agents-next')]).toEqual([true, false])
+  await band.press({ key: 'more-agents' })
+  expect(await card()).toEqual(range(0, 6))
   await band.unmount()
 
   const pane = await $.ui.mount({
@@ -249,6 +251,17 @@ test('a long list turns pages, so that the row stays under it and a panel stays 
   })
   const list = async () => { const text = JSON.stringify(await pane.drawn()); return jobs(text.slice(text.indexOf('list-agents'))) }
   expect(await list()).toEqual(range(0, 9))
+  // In the panel the arrows stand over the list, where a taller or shorter page cannot move them.
+  const drawn = JSON.stringify(await pane.drawn())
+  const at = drawn.indexOf('list-agents')
+  expect(drawn.indexOf('pager-agents', at) < drawn.indexOf('line-a0', at)).toBe(true)
+  // The newest twenty are cut to twelve, until the rest is asked for.
+  const top = async () => { const text = JSON.stringify(await pane.drawn()); return jobs(text.slice(0, text.indexOf('list-agents'))).length }
+  expect(await top()).toBe(12)
+  await pane.press({ key: 'more-glance' })
+  expect(await top()).toBe(20)
+  await pane.press({ key: 'more-glance' })
+  expect(await top()).toBe(12)
   await pane.press({ key: 'agents-next' })
   expect(await list()).toEqual(range(10, 19))
   await pane.unmount()
@@ -298,4 +311,40 @@ test('with no side chats the list has no headings', async ($, on) => {
   await band.press({ key: 'meter-chats' })
   expect(JSON.stringify(await band.drawn())).not.toContain('Main chats')
   await band.unmount()
+})
+
+test('the panel keeps its height while subagents work and end, and "and N more" opens the rest', async ($, on) => {
+  const agent = (id: string, status: AgentInfo['status']) => ({ id, type: 'Explore', description: `job ${id}.`, status, kind: 'local_agent', taskStatus: 'running', label: '', startTime: 1000, cwd: '/', tokenCount: 0, tokenSamples: [], hasRow: true, usage: [] }) as unknown as AgentInfo
+  let agents = [agent('x', 'running'), agent('y', 'running')]
+  const { store, clock } = world(on, () => agents)
+  sampled(store)
+  const old = Array.from({ length: 9 }, (_, i) => ({ id: `d${i}`, name: `Old chat ${i}.`, mem: 1, seconds: 90_000 }))
+  store.set('sample-3', { ...(store.get('sample-3') as object), dormant: old })
+  await $.session.attach({ surface: 'desktop', clientId: 'app' })
+  await clock.advance(100)
+  await $.turn.complete(tick)
+  const pane = await $.ui.mount({
+    plugin: 'vitals', surface: 'desktop', component: 'Pane', requestId: 'vitals',
+    props: { title: 'Vitals', isFocused: false, bodyColumns: 40, placement: 'dock', ...view },
+  })
+  const text = async () => JSON.stringify(await pane.drawn())
+  const captions = (drawn: string) => {
+    const from = drawn.indexOf('list-agents')
+    return drawn.slice(from).split('"line-').slice(1, 3).map(line => line.split('"size":"caption"').length > 1)
+  }
+  const working = await text()
+  expect(captions(working)).toEqual([true, true])
+  agents = [agent('x', 'completed'), agent('y', 'completed')]
+  await $.turn.complete(tick)
+  const ended = await text()
+  expect(ended).toContain('All 2 finished')
+  expect(captions(ended)).toEqual([true, true])
+
+  const olds = async () => new Set((await text()).match(/Old chat \d\./g)).size
+  expect([await olds(), (await text()).includes('and 3 more')]).toEqual([6, true])
+  await pane.press({ key: 'more-Dormant Claude chats' })
+  expect([await olds(), (await text()).includes('Show fewer')]).toEqual([9, true])
+  await pane.press({ key: 'more-Dormant Claude chats' })
+  expect(await olds()).toBe(6)
+  await pane.unmount()
 })
