@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentRow, Chat, Counted, Open, View } from '../types'
 import { CHATS_SCRIPT, doing, modelName, parseChats } from './chats'
-import { complain, run } from './run'
+import { attempt, complain, run } from './run'
 import { TOKENS_SCRIPT, parseTokens } from './tokens'
 import { DAY, compact, count, finish, merge, newChat, running, span, spendOf, tokens, total } from './track'
 
@@ -155,11 +155,11 @@ async function tick($: EngineInterface, isFinal: boolean, ending?: Ending) {
   }
 
   if (!isFinal) {
-    try {
-      if (now - openAt >= OTHERS_MS) await readChats($, now)
-      if (now - countedAt >= COUNT_MS && (await isCounting($))) await countTokens($, now)
-    } catch (error) {
-      complain($, 'vitals chats', error)
+    if (now - openAt >= OTHERS_MS) await attempt($, 'vitals chats', () => readChats($, now))
+    if (now - countedAt >= COUNT_MS) {
+      await attempt($, 'vitals tokens', async () => {
+        if (await isCounting($)) await countTokens($, now)
+      })
     }
   }
 

@@ -19,3 +19,19 @@ export function complain($: EngineInterface, what: string, error: unknown) {
 
   return $.ui.log(line)
 }
+
+/** A busy Mac can stall one reading, and the next look puts it right: only this many failures in a row are worth telling. */
+const TELL_AFTER = 3
+const missed = new Map<string, number>()
+
+export async function attempt($: EngineInterface, what: string, work: () => Promise<void>) {
+  try {
+    await work()
+    missed.delete(what)
+  } catch (error) {
+    const times = (missed.get(what) ?? 0) + 1
+    missed.set(what, times)
+    if (times >= TELL_AFTER) complain($, what, error)
+    else $.ui.log(`${what}: ${String(error)}`, { to: 'debug' })
+  }
+}
