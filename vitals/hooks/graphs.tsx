@@ -4,6 +4,7 @@ import type { AgentRow, Chat, View } from '../types'
 import { chatState, how } from './agents'
 import { FILL_WIDTH, SHADES, dotSvg, iconSvg, lineSvg, markSvg, stackSvg } from './meter'
 import type { Mark } from './meter'
+import { canStop } from './stop'
 import { everything, kinds } from './tokens'
 import { add, compact, money, running, span, spendOf, tokens } from './track'
 
@@ -24,6 +25,8 @@ type Row = {
   more?: string[]
   /** One quiet line under the name. */
   under?: string
+  /** What stands after the figures, a control of its own; null keeps its room, so that lists stay lined up. */
+  end?: RenderElement | null
 }
 
 const said = { running: 'Running', done: 'Finished', failed: 'Failed', stopped: 'Stopped' } as const
@@ -31,8 +34,8 @@ const INK = SHADES.tokens[1]
 const amount = (n: number) => (n === 0 ? '' : compact(n))
 const both = (n: number, usd: number) => [amount(n), money(usd)].filter(part => part !== '').join(' · ')
 
-/** What a press on a line does; both take the person there. */
-export type Go = { chat: (host: string) => Promise<void>; agents: () => Promise<void> }
+/** What a press does: the first two take the person there, the last ends idle chats. */
+export type Go = { chat: (host: string) => Promise<void>; agents: () => Promise<void>; stop: (chats: Chat[]) => Promise<void> }
 
 /**
  * A list opened above the message box says enough by itself. In the side panel each list
@@ -56,7 +59,7 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
       </Box>
     )
 
-  const bar = ({ key, sign, name, share, color, figure, cost, onPress, more = [], under }: Row): RenderElement => {
+  const bar = ({ key, sign, name, share, color, figure, cost, onPress, more = [], under, end }: Row): RenderElement => {
     const line = (
       <Box alignItems="center" gap="xs" width="100%">
         <Box flexShrink={0}><Svg source={sign} alt="" width={14} height={14} /></Box>
@@ -71,10 +74,15 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
         {cost === undefined ? null : <Box flexShrink={0} width="11%" justifyContent="flex-end"><Text tabular>{cost}</Text></Box>}
       </Box>
     )
+    const pressable = onPress === undefined ? line : <Button key={`go-${key}`} plain label={name} onPress={onPress}>{line}</Button>
+    const hover = isPane && more.length > 0 ? { hover: speaks(key) } : {}
+    if (end === undefined) return <Box key={`line-${key}`} flexDirection="column" {...hover}>{pressable}</Box>
+
     return (
-    <Box key={`line-${key}`} flexDirection="column" {...(isPane && more.length > 0 ? { hover: speaks(key) } : {})}>
-      {onPress === undefined ? line : <Button key={`go-${key}`} plain label={name} onPress={onPress}>{line}</Button>}
-    </Box>
+      <Box key={`line-${key}`} alignItems="center" gap="xs" {...hover}>
+        <Box flexDirection="column" flexGrow={1} width={1}>{pressable}</Box>
+        <Box flexShrink={0} width="8%" justifyContent="flex-end">{end}</Box>
+      </Box>
     )
   }
 
@@ -134,6 +142,12 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
       ...(byAgents === 0 ? [] : [`${compact(byAgents)} by its subagents`]),
       ...running(c).slice(0, 4).map(a => a.task),
     ]
+    const idle = v.chats.filter(c => canStop(c, v.mine?.id))
+    const stop = (key: string, label: string, words: string, which: Chat[]) => (
+      <Button key={key} plain label={label} onPress={() => go.stop(which)}>
+        <Box><Text dimColor size="caption">{words}</Text></Box>
+      </Button>
+    )
     return (
       <Box key="list-chats" flexDirection="column" gap="xs">
         {head('chat', 'Chats', both(all.reduce((n, x) => n + x.total, 0), all.reduce((n, x) => n + x.usd, 0)))}
@@ -144,9 +158,15 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
             share: (total / top) * 100, color: INK, figure: amount(total), cost: money(usd),
             ...(c.host === undefined || c.id === v.mine?.id ? {} : { onPress: () => go.chat(c.host ?? '') }),
             more: about(c, agents),
+            ...(idle.length === 0 ? {} : { end: idle.includes(c) ? stop(`stop-${c.id}`, `Stop ${name(c)}`, 'Stop', [c]) : null }),
           }),
         )}
-        {all.length > most ? <Text dimColor size="caption">{`+${all.length - most}`}</Text> : null}
+        {all.length > most || idle.length > 1 ? (
+          <Box justifyContent="space-between" gap="md">
+            <Text dimColor size="caption">{all.length > most ? `+${all.length - most}` : ''}</Text>
+            {idle.length > 1 ? stop('stop-idle', `Stop all ${idle.length} idle chats`, `Stop all ${idle.length} idle`, idle) : null}
+          </Box>
+        ) : null}
       </Box>
     )
   }

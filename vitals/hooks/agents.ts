@@ -197,6 +197,12 @@ export async function refresh($: EngineInterface) {
   await poll($)
 }
 
+/** After a chat was stopped: looks at the open chats again now. */
+export async function reread($: EngineInterface) {
+  openAt = 0
+  await poll($)
+}
+
 /** Follows this chat's agents, each step of theirs included. */
 export const trackAgents: Register = on => {
   on('agent.spawn', async ($, e, next) => {
@@ -247,8 +253,9 @@ export const trackAgents: Register = on => {
       mine = { ...mine, dismissed: mine.batch }
       await poll($)
     }
-    // The focus is back in the message box, so every tooltip may show again.
-    if ((await read($, expanded)).last !== undefined) await update($, expanded, was => ({ kind: was.kind, at: was.at }))
+    // The person has moved on to the message box: what was open closes, and every tooltip may show again.
+    const opened = await read($, expanded)
+    if (opened.kind !== null || opened.last !== undefined) await update($, expanded, was => ({ kind: null, at: was.at }))
 
     return next(e)
   })

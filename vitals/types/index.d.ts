@@ -90,6 +90,8 @@ export type Chat = {
   isWorking: boolean
   /** The app's own id for it, which opens it; a chat in a terminal has none. */
   host?: string
+  /** Its Claude Code process. */
+  pid?: number
   /** Stopped until the person answers something. */
   isWaiting: boolean
 }

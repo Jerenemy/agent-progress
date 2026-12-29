@@ -1,18 +1,23 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
-import type { AgentRow, App, Chat, Check, Disk, Group, Level, Open, Sample, Shown, View } from '../types'
+import type { App, Chat, Check, Disk, Group, Level, Open, Sample, Shown, View } from '../types'
 import { SCRIPT, ago, assess, gb, label, nameOf, parse, request, verdict, worst } from './health'
-import { activity, chatState, figures, headline, how, othersText, refresh, startAgents, trackAgents } from './agents'
+import { activity, chatState, figures, headline, how, othersText, refresh, reread, startAgents, trackAgents } from './agents'
+import { glance } from './glance'
 import { graphs } from './graphs'
+import type { Go } from './graphs'
 import { BAR, FILL_WIDTH, agentsIconSvg, badgeSvg, barSvg, dotSvg, iconSvg, piecesSvg, ringSvg, stackSvg } from './meter'
 import type { Kind, Mark } from './meter'
 import { compact, running, spendOf, tokens } from './track'
 import { complain, run } from './run'
+import { stopChats } from './stop'
 import { DISK_SCRIPT, isOld, parseDisk, usage } from './usage'
 import type { Part } from './usage'
 
 const PANE = 'vitals'
+/** The small view of this chat's subagents. */
+const GLANCE = 'subagents'
 const shown = atom(
   { plugin: 'vitals', key: 'shown' } as const,
   { sample: null, isAlerting: false, isStale: false } as Shown,
@@ -41,8 +46,8 @@ let isWatching = false
 let isLooking = false
 let troubled = 0
 let lastAt = 0
-/** The newest probe the pane has drawn with. */
-let drawnProbe = 0
+/** The newest probe each pane has drawn with. */
+const drawnProbe: Record<string, number> = {}
 
 /** The newest reading, taken by whichever chat gets there first and shared with the rest. */
 async function latest($: EngineInterface): Promise<Sample | undefined> {
@@ -130,12 +135,12 @@ async function open($: EngineInterface) {
 }
 
 /** The engine still lists a pane whose side panel is hidden, so the pane itself is asked. */
-async function isOnScreen($: EngineInterface): Promise<boolean> {
-  if (!(await $.ui.panes()).some(p => p.id === PANE)) return false
+async function isOnScreen($: EngineInterface, id: string): Promise<boolean> {
+  if (!(await $.ui.panes()).some(p => p.id === id)) return false
   let asked = 0
   await update($, probe, n => (asked = n + 1))
   for (let tries = 0; tries < 12; tries += 1) {
-    if (drawnProbe >= asked) return true
+    if ((drawnProbe[id] ?? 0) >= asked) return true
     await $.clock.sleep(50)
   }
 
@@ -192,16 +197,40 @@ async function remember($: EngineInterface, key: string) {
 }
 
 async function toggle($: EngineInterface) {
-  if (!(await isOnScreen($))) return open($)
+  if (!(await isOnScreen($, PANE))) return open($)
+  const isKept = await isPinned($).catch(() => false)
   // The side bar goes first, by the app's own tool, other tabs kept for next time: closing the tab alone leaves it standing empty.
   if ((await $.session.surfaces()).includes('desktop')) {
     await $.mcp.call('ccd_view', 'close_pane', { pane: 'all' }).catch(error => complain($, 'vitals', error))
   }
   await $.ui.close({ id: PANE })
+  // Closing the whole side bar may have taken the small view with it.
+  if (isKept) await pin($)
+}
+
+/** Kept per chat, so that the small view is back when the chat is opened again. */
+const pinKey = async ($: EngineInterface) => `pinned:${await $.session.id()}`
+const isPinned = async ($: EngineInterface) => (await $.store.get(await pinKey($))) === true
+
+async function pin($: EngineInterface) {
+  await $.ui.open({ id: GLANCE, title: 'Subagents', placement: 'widget' })
+  await $.store.set(await pinKey($), true)
+}
+
+async function togglePin($: EngineInterface) {
+  const isShown = await isOnScreen($, GLANCE)
+  await $.ui.close({ id: GLANCE })
+  if (isShown) await $.store.delete(await pinKey($))
+  else await pin($)
+}
+
+async function collapse($: EngineInterface) {
+  if ((await read($, expanded)).kind !== null) await update($, expanded, was => ({ kind: null, at: was.at }))
 }
 
 /** Shows another chat in the app, by the app's own link to it. */
 async function goToChat($: EngineInterface, host: string) {
+  await collapse($)
   const ran = await run($, ['/usr/bin/open', `claude://code/continue?session=${host}`], 10_000)
   if (ran.exitCode !== 0) $.ui.toast('Could not open that chat.')
 }
@@ -210,6 +239,19 @@ async function goToChat($: EngineInterface, host: string) {
 async function goToAgents($: EngineInterface) {
   await $.mcp.call('ccd_view', 'show_pane', { pane: 'tasks' }).catch(error => complain($, 'vitals', error))
 }
+
+async function stop($: EngineInterface, chats: Chat[]) {
+  await stopChats($, chats)
+  // They take a moment to go.
+  await $.clock.sleep(1000)
+  await reread($)
+}
+
+const going = ($: EngineInterface): Go => ({
+  chat: async host => soon($, () => goToChat($, host)),
+  agents: async () => soon($, () => goToAgents($)),
+  stop: async chats => soon($, () => stop($, chats)),
+})
 
 async function ask($: EngineInterface) {
   const { sample } = await read($, shown)
@@ -221,6 +263,7 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'vitals', description: 'Show how this Mac, this chat and your subagents are doing' })
+    await $.command.register({ name: 'subagents', description: 'Keep a small view of this chat\'s subagents open, or close it' })
     await startAgents($)
     // A scripted run has nobody to show it to. A desktop chat starts out looking
     // the same, and is told apart when the app attaches, below.
@@ -231,6 +274,9 @@ export const register: Register = (on, options) => {
 
   on('session.attach', async ($, e, next) => {
     watch($)
+    soon($, async () => {
+      if ((await isPinned($)) && !(await $.ui.panes()).some(p => p.id === GLANCE)) await pin($)
+    })
 
     return next(e)
   })
@@ -240,6 +286,57 @@ export const register: Register = (on, options) => {
     await open($)
 
     return { text: 'Opened in the side panel.' }
+  })
+
+  on('command.run', { command: 'subagents' }, async $ => {
+    const wasShown = await isOnScreen($, GLANCE)
+    await togglePin($)
+
+    return { text: wasShown ? 'Closed the subagents view.' : 'The subagents view stays open until you close it.' }
+  })
+
+  // Closed by hand, it stays closed.
+  on('ui.close', { id: GLANCE }, async ($, e, next) => {
+    if (e.origin.kind === 'person') await $.store.delete(await pinKey($))
+
+    return next(e)
+  })
+
+  on('ui.render', { component: 'Pane', requestId: GLANCE }, async ($, e) => {
+    drawnProbe[GLANCE] = await read($, probe)
+    const view = await read($, agentsView)
+    if (e.surface === 'terminal') return glance($.ui.resolve(e), undefined, view)
+    const { Box, Svg, Text } = $.ui.resolve(e)
+
+    return glance({ Box, Text }, Svg, view)
+  })
+
+  // While a card is open, a clear sheet over the conversation hears the click outside it.
+  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+    if (e.surface !== 'desktop' || (await read($, expanded)).kind === null) return next(e)
+    const { Box, Client } = $.ui.resolve(e)
+    const { floatColumns, floatRows } = e.props
+
+    // Wider than the chat on both sides, since where the message box ends in it is not told; the app cuts the rest.
+    return (
+      <Box width={0}>
+        <Box position="absolute" anchor="above" right={-floatColumns} width={floatColumns * 2} height={floatRows}>
+          <Client key="cover" module="./cover.tsx" width="100%" height="100%" />
+        </Box>
+      </Box>
+    )
+  })
+
+  on('ui.message', { element: 'cover' }, async ($, e, next) => {
+    await collapse($)
+
+    return next(e)
+  })
+
+  on('prompt.edit', ($, e, next) => {
+    soon($, () => collapse($))
+
+    return next(e)
   })
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
@@ -263,7 +360,7 @@ export const register: Register = (on, options) => {
       const { Box, Button, Svg, Text } = $.ui.resolve(e)
       const opened = await read($, expanded)
       const sizes = await read($, disk)
-      const draw = graphs({ Box, Button, Svg, Text }, { chat: async host => soon($, () => goToChat($, host)), agents: async () => soon($, () => goToAgents($)) })
+      const draw = graphs({ Box, Button, Svg, Text }, going($))
       const press = async (key: string, onPress: () => Promise<void>) => {
         await remember($, key)
         await onPress()
@@ -379,6 +476,13 @@ export const register: Register = (on, options) => {
           {chatsMeter()}
           {agentsMeter()}
           {isNewChat ? null : (
+          <Box key="float" flexShrink={0} alignItems="center">
+            <Button key="pin" plain label="Keep subagents in view" onPress={() => press('pin', async () => soon($, () => togglePin($)))}>
+              <Svg source={iconSvg('float')} alt="" width={18} height={18} />
+            </Button>
+          </Box>
+          )}
+          {isNewChat ? null : (
           <Box key="panel" flexShrink={0} alignItems="center">
             <Button key="why" plain label="Show or hide details" onPress={() => press('why', async () => soon($, () => toggle($)))}>
               <Svg source={iconSvg('panel')} alt="" width={18} height={18} />
@@ -437,7 +541,7 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    drawnProbe = await read($, probe)
+    drawnProbe[PANE] = await read($, probe)
     const { sample, isStale } = await read($, shown)
     const tracked = await read($, agentsView)
     if (sample === null) {
@@ -490,7 +594,7 @@ export const register: Register = (on, options) => {
           </Box>
         )
       }
-      const draw = graphs({ Box, Button, Svg, Text }, { chat: async host => soon($, () => goToChat($, host)), agents: async () => soon($, () => goToAgents($)) }, { isPane: true })
+      const draw = graphs({ Box, Button, Svg, Text }, going($), { isPane: true })
       const agentsSection = () =>
         tracked.mine === null ? null : (
           <Box key="Agents" flexDirection="column" gap="md" borderStyle="round">

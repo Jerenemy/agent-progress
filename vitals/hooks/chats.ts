@@ -43,13 +43,14 @@ export function parseChats(out: string, now: number): Chat[] {
     const [kind, ...rest] = line.split('\t')
     try {
       if (kind === 'C') {
-        const c = JSON.parse(rest[0] ?? '') as { sessionId: string; name?: string; cwd?: string; status?: string; hostSessionId?: string }
+        const c = JSON.parse(rest[0] ?? '') as { sessionId: string; name?: string; cwd?: string; status?: string; hostSessionId?: string; pid?: number }
         chats.push({
           ...newChat(c.sessionId),
           title: c.name ?? c.cwd?.split('/').pop() ?? '',
           isWorking: c.status === 'busy',
           isWaiting: c.status === 'waiting',
           ...(/^local_[A-Za-z0-9-]{1,64}$/.test(c.hostSessionId ?? '') ? { host: c.hostSessionId } : {}),
+          ...(typeof c.pid === 'number' ? { pid: c.pid } : {}),
         })
       } else if (kind === 'A') {
         const [id = '', times = '', json = ''] = rest
