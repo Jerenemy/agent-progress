@@ -29,11 +29,11 @@ export function summary(rows: AgentRow[]): { state: AgentRow['status'] | 'none';
   return { state: 'done', title: rows.length === 1 ? 'Finished' : `All ${rows.length} finished`, aside: took }
 }
 
-/** `isSteady`: one line for each, whatever it does, so that what stands below never shifts. */
-export type Glance = { isOpen: boolean; flip: () => Promise<void>; isSteady?: boolean }
+/** `isSteady`: one line for each, whatever it does, so that what stands below never shifts. `most`: how many there is room for. */
+export type Glance = { isOpen: boolean; flip: () => Promise<void>; isSteady?: boolean; most?: number }
 
 /** This chat's subagents and nothing else: the head of the panel, and all there is of it once made small. */
-export function glance({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>, 'Box' | 'Button' | 'Svg' | 'Text'>, v: View, { isOpen, flip, isSteady = false }: Glance): RenderElement {
+export function glance({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>, 'Box' | 'Button' | 'Svg' | 'Text'>, v: View, { isOpen, flip, isSteady = false, most = MOST }: Glance): RenderElement {
   const rows = newest(v.mine)
   const { state, title, aside } = summary(rows)
   const mark = (status: AgentRow['status']) => (
@@ -51,7 +51,7 @@ export function glance({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
         </Box>
         {aside === '' ? null : <Box flexShrink={0}><Text dimColor tabular>{aside}</Text></Box>}
       </Box>
-      {rows.slice(0, isOpen ? rows.length : MOST).map(a => (
+      {rows.slice(0, isOpen ? rows.length : most).map(a => (
         <Box key={a.id} flexDirection="column" width="100%">
           <Box alignItems="center" gap="xs" width="100%">
             {mark(a.status)}
@@ -65,9 +65,9 @@ export function glance({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
           ) : null}
         </Box>
       ))}
-      {rows.length > MOST ? (
+      {rows.length > most ? (
         <Button key="more-glance" plain label={isOpen ? 'Show fewer' : `Show all ${rows.length}`} onPress={flip}>
-          <Box><Text dimColor size="caption">{isOpen ? 'Show fewer' : `and ${rows.length - MOST} more`}</Text></Box>
+          <Box><Text dimColor size="caption">{isOpen ? 'Show fewer' : `and ${rows.length - most} more`}</Text></Box>
         </Button>
       ) : null}
     </Box>

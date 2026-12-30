@@ -21,7 +21,7 @@ export function complain($: EngineInterface, what: string, error: unknown) {
 }
 
 /** The version this code is, not the one on disk: a chat keeps what it loaded until it is reloaded. Raise it with plugin.json. */
-export const VERSION = '0.17.0'
+export const VERSION = '0.18.0'
 
 /**
  * Adds a line to ~/.claude/vitals.log. For a failure it adds how far the look at

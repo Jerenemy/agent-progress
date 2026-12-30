@@ -245,26 +245,32 @@ test('a long list turns pages, so that the row stays under it and a panel stays 
   expect(await card()).toEqual(range(0, 6))
   await band.unmount()
 
-  const pane = await $.ui.mount({
+  const inWindow = async (bodyRows: number) => $.ui.mount({
     plugin: 'vitals', surface: 'desktop', component: 'Pane', requestId: 'vitals',
-    props: { title: 'Vitals', isFocused: false, bodyColumns: 40, placement: 'dock', ...view },
+    props: { title: 'Vitals', isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows }, view: {} },
   })
-  const list = async () => { const text = JSON.stringify(await pane.drawn()); return jobs(text.slice(text.indexOf('list-agents'))) }
-  expect(await list()).toEqual(range(0, 9))
+  const pane = await inWindow(40)
+  const text = async () => JSON.stringify(await pane.drawn())
+  // The first tab has room for a few, and leads to the rest.
+  expect(jobs(await text())).toEqual(range(13, 19))
+  expect(await text()).toContain('and 13 more')
+  await pane.press({ key: 'more-glance' })
+  const list = async () => jobs(await text())
+  expect(await list()).toEqual(range(0, 3))
   // In the panel the arrows stand over the list, where a taller or shorter page cannot move them.
-  const drawn = JSON.stringify(await pane.drawn())
+  const drawn = await text()
   const at = drawn.indexOf('list-agents')
   expect(drawn.indexOf('pager-agents', at) < drawn.indexOf('line-a0', at)).toBe(true)
-  // The newest twenty are cut to twelve, until the rest is asked for.
-  const top = async () => { const text = JSON.stringify(await pane.drawn()); return jobs(text.slice(0, text.indexOf('list-agents'))).length }
-  expect(await top()).toBe(12)
-  await pane.press({ key: 'more-glance' })
-  expect(await top()).toBe(20)
-  await pane.press({ key: 'more-glance' })
-  expect(await top()).toBe(12)
   await pane.press({ key: 'agents-next' })
-  expect(await list()).toEqual(range(10, 19))
+  expect(await list()).toEqual(range(4, 7))
+  await pane.press({ key: 'agents-prev' })
   await pane.unmount()
+  // A tab must not scroll, so a taller window gets more lines and a shorter one fewer.
+  for (const [bodyRows, lines] of [[60, 10], [30, 2]] as const) {
+    const other = await inWindow(bodyRows)
+    expect(jobs(JSON.stringify(await other.drawn())).length).toBe(lines)
+    await other.unmount()
+  }
 })
 
 test('a low window gets a shorter page', async ($, on) => {
@@ -332,19 +338,18 @@ test('the panel keeps its height while subagents work and end, and "and N more" 
     const from = drawn.indexOf('list-agents')
     return drawn.slice(from).split('"line-').slice(1, 3).map(line => line.split('"size":"caption"').length > 1)
   }
+  await pane.press({ key: 'tab-Chats' })
   const working = await text()
   expect(captions(working)).toEqual([true, true])
   agents = [agent('x', 'completed'), agent('y', 'completed')]
   await $.turn.complete(tick)
   const ended = await text()
-  expect(ended).toContain('All 2 finished')
   expect(captions(ended)).toEqual([true, true])
 
-  const olds = async () => new Set((await text()).match(/Old chat \d\./g)).size
-  expect([await olds(), (await text()).includes('and 3 more')]).toEqual([6, true])
-  await pane.press({ key: 'more-Dormant Claude chats' })
-  expect([await olds(), (await text()).includes('Show fewer')]).toEqual([9, true])
-  await pane.press({ key: 'more-Dormant Claude chats' })
-  expect(await olds()).toBe(6)
+  // What the panel leaves out is a tab away.
+  await pane.press({ key: 'tab-Idle' })
+  expect(new Set((await text()).match(/Old chat \d\./g)).size).toBe(9)
+  await pane.press({ key: 'tab-Mac' })
+  expect(await text()).not.toContain('Old chat')
   await pane.unmount()
 })
