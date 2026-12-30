@@ -1,6 +1,6 @@
 {
   "name": "vitals",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "description": "One slim row for how this Mac, this chat and your subagents are doing: load, memory, heat, storage, and which subagents are running",
   "types": "./types/index.d.ts"
 }

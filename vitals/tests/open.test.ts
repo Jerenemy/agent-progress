@@ -99,6 +99,31 @@ test('a card closes once the app says the keyboard went elsewhere, and not befor
   expect(await draw(BAND)).toBe(false)
 })
 
+test('a click elsewhere closes the card even when the row is still being drawn', async ($, on) => {
+  let hold: Promise<void> | undefined
+  on('state.get', async (_, e, next) => {
+    await hold
+    return next(e)
+  })
+  const { clock } = world(on)
+  await $.turn.complete(tick)
+  const band = await $.ui.mount(BAND)
+  await band.press({ key: 'meter-chats' })
+  await band.redraw(FOCUSED.props)
+  expect(JSON.stringify(await band.drawn())).toContain('list-chats')
+  let release = () => {}
+  hold = new Promise(done => (release = done))
+  const drawing = band.redraw(BAND.props)
+  // The timer comes due in the middle of the drawing, as it does in the app.
+  await clock.advance(1)
+  release()
+  hold = undefined
+  await drawing
+  for (let i = 0; i < 20; i += 1) await clock.advance(50)
+  expect(JSON.stringify(await band.drawn())).not.toContain('list-chats')
+  await band.unmount()
+})
+
 test('going to another chat closes the list', async ($, on) => {
   const { clock, ran } = world(on)
   await $.turn.complete(tick)

@@ -13,7 +13,7 @@ import type { Kind, Mark } from './meter'
 import { noteDrawing, trackPanel } from './panel'
 import { handlePhone, listPhones } from './phones'
 import { compact, running, spendOf, tokens } from './track'
-import { complain, run } from './run'
+import { complain, patiently, run } from './run'
 import { stopChats } from './stop'
 import { DISK_SCRIPT, isOld, parseDisk, usage } from './usage'
 import type { Part } from './usage'
@@ -59,6 +59,9 @@ const VERDICT = { spare: 'success', used: 'success', full: 'warning', over: 'err
 const BADGE = { spare: 'ok', used: 'ok', full: 'warn', over: 'bad' } as const
 const COLOR = { ok: 'success', warn: 'warning', bad: 'error' } as const
 
+/** How often an open card is checked for a click elsewhere; only in memory. */
+const MIND_MS = 200
+
 const LOOK = {
   terminal: { track: 'userMessageBackground', bar: 1, thick: 1, gap: 0 },
 } as const
@@ -74,6 +77,9 @@ let drawnProbe = 0
 let seat: Seat | undefined
 /** Whether the row or the card over it had the keyboard when last drawn, and the app's name for the place. */
 let wasFocused = false
+/** A click elsewhere was seen, and the open card is still to close. */
+let isLeaving = false
+let isMinding = false
 let bandId = 'above-prompt'
 
 /** The newest reading, taken by whichever chat gets there first and shared with the rest. */
@@ -120,13 +126,13 @@ async function look($: EngineInterface) {
       troubled = worst(assess(sample)) === 'ok' ? 0 : troubled + 1
     }
     const isAlerting = troubled >= 2
-    await update($, shown, was => {
+    await patiently($, () => update($, shown, was => {
       const latestSample = sample ?? was.sample
       const isStale = latestSample !== null && Math.abs(now - latestSample.at) > STALE_MS
       return was.sample?.at === latestSample?.at && was.isAlerting === isAlerting && was.isStale === isStale
         ? was
         : { sample: latestSample, isAlerting, isStale }
-    })
+    }))
     // The app has its meters above the prompt; the terminal, a word under it.
     if (sample !== undefined && (await $.session.surfaces()).includes('terminal')) {
       const isStale = Math.abs(now - sample.at) > STALE_MS
@@ -248,8 +254,10 @@ async function phone($: EngineInterface, what: 'off' | 'delete', which: Phone) {
 
 /** Opens one meter's card above the row; a second press on it closes it. */
 async function expand($: EngineInterface, kind: Kind | 'agents' | 'chats' | 'all') {
+  isLeaving = false
   const { sample } = await read($, shown)
   const now = await update($, expanded, was => ({ ...was, kind: was.kind === kind ? null : kind, at: sample?.at ?? 0 }))
+  if (now.kind !== null) mind($)
   // A card opens at its start.
   await update($, pages, was => ({ ...was, 'card-chats': 0, 'card-agents': 0 }))
   if (now.kind === 'disk') $.clock.after(0, () => void measureDisk($))
@@ -279,6 +287,30 @@ async function toggle($: EngineInterface) {
   }
   await $.ui.close({ id: PANE })
   await keep($, undefined)
+}
+
+/**
+ * Closes the open card once a click elsewhere was seen. The drawing hook sees it but cannot
+ * write, so this runs on a timer of its own, from the press that opened the card.
+ */
+function mind($: EngineInterface) {
+  if (isMinding) return
+  isMinding = true
+  const step = async () => {
+    try {
+      if (isLeaving) await leave($)
+      isMinding = (await read($, expanded)).kind !== null
+    } catch (error) {
+      $.ui.log(`vitals card: ${String(error)}`, { to: 'debug' })
+    }
+    if (isMinding) $.clock.after(MIND_MS, () => void step())
+  }
+  $.clock.after(MIND_MS, () => void step())
+}
+
+async function leave($: EngineInterface) {
+  await patiently($, async () => { if (isLeaving) await collapse($) })
+  isLeaving = false
 }
 
 async function collapse($: EngineInterface) {
@@ -342,6 +374,8 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'vitals', description: 'Show how this Mac, this chat and your subagents are doing' })
+    // A reload forgets who had the keyboard, so a card left open would no longer close by itself.
+    await collapse($).catch(() => undefined)
     // Versions 0.12 and 0.13 had a pane of its own for subagents.
     await $.ui.close({ id: 'subagents' }).catch(() => undefined)
     await startAgents($)
@@ -383,7 +417,11 @@ export const register: Register = (on, options) => {
     if (e.surface === 'desktop' && e.requestId !== 'above-prompt-draft') {
       bandId = e.requestId
       const isFocused = e.props.isFocused === true
-      if (wasFocused && !isFocused) soon($, () => collapse($))
+      if (isFocused) isLeaving = false
+      if (wasFocused && !isFocused) {
+        isLeaving = true
+        soon($, () => leave($))
+      }
       wasFocused = isFocused
     }
     const { sample, isAlerting, isStale } = await read($, shown)

@@ -21,7 +21,7 @@ export function complain($: EngineInterface, what: string, error: unknown) {
 }
 
 /** The version this code is, not the one on disk: a chat keeps what it loaded until it is reloaded. Raise it with plugin.json. */
-export const VERSION = '0.21.0'
+export const VERSION = '0.21.1'
 
 /**
  * Adds a line to ~/.claude/vitals.log. For a failure it adds how far the look at
@@ -48,6 +48,20 @@ export async function record($: EngineInterface, text: string, isFailure = false
   } catch (error) {
     $.ui.log(`vitals log: ${String(error)}`, { to: 'debug' })
   }
+}
+
+/** Nothing can be written while the app has something drawn, and a timer may come due right then: such a write is tried again. */
+export async function patiently<T>($: EngineInterface, write: () => Promise<T>): Promise<T> {
+  for (const wait of [30, 100, 300, 1000]) {
+    try {
+      return await write()
+    } catch (error) {
+      $.ui.log(`vitals, trying again: ${String(error)}`, { to: 'debug' })
+      await $.clock.sleep(wait)
+    }
+  }
+
+  return write()
 }
 
 /** A busy Mac can stall one reading, and the next look puts it right: only this many failures in a row are worth telling. */
