@@ -13,7 +13,7 @@ import type { Kind, Mark } from './meter'
 import { noteDrawing, trackPanel } from './panel'
 import { handlePhone, listPhones } from './phones'
 import { compact, running, spendOf, tokens } from './track'
-import { complain, patiently, run } from './run'
+import { attempt, complain, patiently, run } from './run'
 import { stopChats } from './stop'
 import { DISK_SCRIPT, isOld, parseDisk, usage } from './usage'
 import type { Part } from './usage'
@@ -90,7 +90,7 @@ async function latest($: EngineInterface): Promise<Sample | undefined> {
   const age = now - Number(claim.value ?? 0)
   // A claim far in the future means the clock was set back; it would block for good.
   if (age >= SAMPLE_MS || age < -SAMPLE_MS * 4) {
-    const { isSet } = await $.store.set('claimedAt-3', now, { ifVersion: claim.version })
+    const { isSet } = await patiently($, () => $.store.set('claimedAt-3', now, { ifVersion: claim.version }))
     if (isSet) {
       const before = (await $.store.get('sample-3')) as Sample | undefined
       const isRecent = before !== undefined && now - before.at < STALE_MS && now >= before.at
@@ -98,8 +98,8 @@ async function latest($: EngineInterface): Promise<Sample | undefined> {
       const sample = parse(ran.stdout, now, isRecent ? before.cpuReadings : [])
       // A Mac that took long to answer is asked a little less often.
       const took = (await $.clock.now()) - now
-      if (took > 5000) await $.store.set('claimedAt-3', now + Math.min(took * 2, 60_000))
-      await $.store.set('sample-3', sample)
+      if (took > 5000) await patiently($, () => $.store.set('claimedAt-3', now + Math.min(took * 2, 60_000)))
+      await patiently($, () => $.store.set('sample-3', sample))
 
       return sample
     }
@@ -112,12 +112,8 @@ async function look($: EngineInterface) {
   if (isLooking) return
   isLooking = true
   let sample: Sample | undefined
-  try {
-    sample = await latest($)
-  } catch (error) {
-    // The last good reading stands until it is stale, and is then shown as such.
-    complain($, 'vitals', error)
-  }
+  // The last good reading stands until it is stale, and is then shown as such.
+  await attempt($, 'vitals reading', async () => { sample = await latest($) })
   try {
     const now = await $.clock.now()
     if (sample !== undefined && sample.at !== lastAt) {
@@ -161,8 +157,8 @@ const keepKey = async ($: EngineInterface) => `panel:${await $.session.id()}`
 const kept = async ($: EngineInterface) => (await $.store.get(await keepKey($))) as Seat | undefined
 async function keep($: EngineInterface, at: Seat | undefined) {
   try {
-    if (at === undefined) await $.store.delete(await keepKey($))
-    else await $.store.set(await keepKey($), at)
+    const key = await keepKey($)
+    await patiently($, async () => { await (at === undefined ? $.store.delete(key) : $.store.set(key, at)) })
   } catch (error) {
     complain($, 'vitals', error)
   }
@@ -208,12 +204,12 @@ async function measureDisk($: EngineInterface) {
       $.clock.after(LOOK_MS, () => void measureDisk($))
       return
     }
-    const { isSet } = await $.store.set('diskClaimedAt-1', now, { ifVersion: claim.version })
+    const { isSet } = await patiently($, () => $.store.set('diskClaimedAt-1', now, { ifVersion: claim.version }))
     if (!isSet) return
     const ran = await run($, ['/bin/sh', '-c', DISK_SCRIPT], DISK_WAIT_MS)
     const measured = parseDisk(ran.stdout, await $.clock.now())
     if (measured.parts.length === 0) return
-    await $.store.set('disk-1', measured)
+    await patiently($, () => $.store.set('disk-1', measured))
     await update($, disk, () => measured)
   } catch (error) {
     complain($, 'vitals', error)

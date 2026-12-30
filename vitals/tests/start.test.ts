@@ -17,7 +17,7 @@ for (const [name, surfaces, wakes, expected] of [
     on('ui.render', { component: 'AbovePrompt' }, ($, e) => h($.ui.resolve(e).Box, {}) as RenderElement)
     on('store.get', (_, e) => {
       if (e.key === 'claimedAt-3') looks += 1
-      return { value: e.isVersioned ? { value: 1000, version: 1 } : undefined }
+      return (e.isVersioned ? { value: 1000, version: 1 } : { value: undefined }) as never
     })
 
     await $.session.start({ cwd: '/', surface: null, isInteractive: false })

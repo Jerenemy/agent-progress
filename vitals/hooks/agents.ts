@@ -3,7 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentRow, Chat, Counted, Open, View } from '../types'
 import { CHATS_SCRIPT, doing, modelName, parseChats } from './chats'
-import { attempt, complain, record, run } from './run'
+import { attempt, complain, patiently, record, run } from './run'
 import { TOKENS_SCRIPT, parseTokens } from './tokens'
 import { DAY, compact, count, finish, merge, newChat, running, span, spendOf, tokens, total } from './track'
 
@@ -81,7 +81,7 @@ async function load($: EngineInterface, id: string): Promise<Chat> {
   for (const key of await $.store.keys()) {
     if (!key.startsWith('chat:') || key === `chat:${id}`) continue
     const old = (await $.store.get(key)) as Chat | undefined
-    if (old !== undefined && (await $.clock.now()) - old.beatAt > DAY) await $.store.delete(key)
+    if (old !== undefined && (await $.clock.now()) - old.beatAt > DAY) await patiently($, () => $.store.delete(key))
   }
   // After /clear the chat has a new id, and agents still running go on under it.
   const carried = mine === undefined ? [] : running(mine)
@@ -150,7 +150,8 @@ async function tick($: EngineInterface, isFinal: boolean, ending?: Ending) {
       mine = { ...next, beatAt: now, title: await titleOf($, id) }
       wrote = body
       wroteAt = now
-      await $.store.set(`chat:${id}`, mine)
+      const saved = mine
+      await patiently($, () => $.store.set(`chat:${id}`, saved))
     }
   }
 

@@ -21,7 +21,7 @@ export function complain($: EngineInterface, what: string, error: unknown) {
 }
 
 /** The version this code is, not the one on disk: a chat keeps what it loaded until it is reloaded. Raise it with plugin.json. */
-export const VERSION = '0.21.1'
+export const VERSION = '0.21.2'
 
 /**
  * Adds a line to ~/.claude/vitals.log. For a failure it adds how far the look at
@@ -50,35 +50,51 @@ export async function record($: EngineInterface, text: string, isFailure = false
   }
 }
 
-/** Nothing can be written while the app has something drawn, and a timer may come due right then: such a write is tried again. */
+/**
+ * A write that is refused is tried again. Nothing can be written while the app has something
+ * drawn, and a timer may come due right then; and all chats share one store, which only one
+ * can write to at a time.
+ */
 export async function patiently<T>($: EngineInterface, write: () => Promise<T>): Promise<T> {
   for (const wait of [30, 100, 300, 1000]) {
     try {
       return await write()
     } catch (error) {
       $.ui.log(`vitals, trying again: ${String(error)}`, { to: 'debug' })
-      await $.clock.sleep(wait)
+      // Not all chats at the same moment again.
+      await $.clock.sleep(wait + Math.floor(Math.random() * wait))
     }
   }
 
   return write()
 }
 
-/** A busy Mac can stall one reading, and the next look puts it right: only this many failures in a row are worth telling. */
-const TELL_AFTER = 3
-const missed = new Map<string, number>()
+/** A Mac too busy to answer is asked less and less often, and only this many failures in a row, some four minutes, are worth telling. */
+const TELL_AFTER = 5
+const FIRST_WAIT_MS = 15_000
+const LONGEST_WAIT_MS = 120_000
+/** No command here may run this long: the Mac was asleep, and nothing is wrong. */
+const ASLEEP_MS = 180_000
+const missed = new Map<string, { times: number; until: number }>()
 
 export async function attempt($: EngineInterface, what: string, work: () => Promise<void>) {
   const began = await $.clock.now()
+  const before = missed.get(what)
+  // Should the clock be set back, the wait must not last for good.
+  if (before !== undefined && began < before.until && before.until - began <= LONGEST_WAIT_MS) return
   try {
     await work()
-    const times = missed.get(what)
     missed.delete(what)
-    if (times !== undefined) await record($, `${what}: working again after ${times} failed`)
+    if (before !== undefined) await record($, `${what}: working again after ${before.times} failed`)
   } catch (error) {
-    const times = (missed.get(what) ?? 0) + 1
-    missed.set(what, times)
-    const took = (await $.clock.now()) - began
+    const now = await $.clock.now()
+    const took = now - began
+    if (took > ASLEEP_MS) {
+      await record($, `${what}: cut off by sleep, after ${Math.round(took / 1000)} s`)
+      return
+    }
+    const times = (before?.times ?? 0) + 1
+    missed.set(what, { times, until: now + Math.min(FIRST_WAIT_MS * 2 ** (times - 1), LONGEST_WAIT_MS) })
     await record($, `${what}: failure ${times} in a row, after ${took} ms: ${String(error)}`, true)
     if (times >= TELL_AFTER) complain($, `${what} (details in ~/.claude/vitals.log)`, error)
     else $.ui.log(`${what}: ${String(error)}`, { to: 'debug' })
