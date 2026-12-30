@@ -14,7 +14,6 @@ import { noteDrawing, trackPanel } from './panel'
 import { handlePhone, listPhones } from './phones'
 import { compact, running, spendOf, tokens } from './track'
 import { complain, run } from './run'
-import { stillOf } from './still'
 import { stopChats } from './stop'
 import { DISK_SCRIPT, isOld, parseDisk, usage } from './usage'
 import type { Part } from './usage'
@@ -39,7 +38,18 @@ const agentsView = atom({ plugin: 'vitals', key: 'agents' } as const, { now: 0, 
  */
 const cardSize = (bodyRows: number) => (bodyRows <= 1 ? 7 : Math.max(2, Math.min(7, bodyRows - 9)))
 /** The same in the side panel, all of which the app has drawn again at each line it scrolls. */
-const PANE_SIZE = 10
+
+/**
+ * The panel is cut into tabs, each short enough for the window. The app has a panel with more than fits drawn again
+ * at every line it scrolls, and once such a panel has been clicked, it is pulled back toward its top while it does.
+ * One that fits has nothing to scroll.
+ */
+const TABS = ['Overview', 'Chats', 'Mac', 'Idle', 'Simulators'] as const
+type Tab = (typeof TABS)[number]
+/** A row of the window, in pixels, taken a little small. */
+const ROW_PX = 18
+/** How many lines of `each` pixels fit beside the `rest` of a tab. */
+const fits = (rows: number, rest: number, each: number, most: number) => Math.max(2, Math.min(most, Math.floor((rows * ROW_PX - rest) / each)))
 const LOOK_MS = 10_000
 const SAMPLE_MS = 30_000
 /** Past this a reading is shown as missing, never as current. */
@@ -65,9 +75,6 @@ let seat: Seat | undefined
 /** Whether the row or the card over it had the keyboard when last drawn, and the app's name for the place. */
 let wasFocused = false
 let bandId = 'above-prompt'
-/** The panel as last drawn, and all that went into it. */
-let paneTree: RenderElement | undefined
-let paneKey = ''
 
 /** The newest reading, taken by whichever chat gets there first and shared with the rest. */
 async function latest($: EngineInterface): Promise<Sample | undefined> {
@@ -573,6 +580,7 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     drawnProbe = await read($, probe)
+    const rows = e.props.scroll.bodyRows
     const now: Seat = e.props.placement === 'widget' ? 'widget' : 'dock'
     if (seat !== now) {
       const isMoved = seat !== undefined
@@ -582,16 +590,10 @@ export const register: Register = (on, options) => {
     const { sample, isStale } = await read($, shown)
     const tracked = await read($, agentsView)
     const turned = await read($, pages)
-    // The app asks for the whole panel again at every line it scrolls. When nothing in it has changed, the last
-    // drawing is handed over as it is: building it again took most of the time.
-    const key = JSON.stringify([e.surface, now, sample, isStale, tracked, turned, await read($, phones), await read($, disk)])
-    const isSame = key === paneKey && paneTree !== undefined
-    noteDrawing($, e.props, isSame)
-    if (isSame && paneTree !== undefined) return paneTree
-    const whole = async (): Promise<RenderElement> => {
+    noteDrawing($, e.props, TABS[turned['pane-tab'] ?? 0] ?? 'Overview')
     const isOpen = (list: string) => turned[`more-${list}`] === 1
     const flip = async (list: string) => { await update($, pages, was => ({ ...was, [`more-${list}`]: was[`more-${list}`] === 1 ? 0 : 1 })) }
-    const newestOf = { isOpen: isOpen('glance'), flip: () => flip('glance'), isDesktop: e.surface === 'desktop' }
+    const newestOf = { isOpen: isOpen('glance'), flip: () => flip('glance') }
     if (now === 'widget' && e.surface !== 'terminal') {
       const { Box, Button, Svg, Text } = $.ui.resolve(e)
       return glance({ Box, Button, Svg, Text }, tracked, newestOf)
@@ -606,7 +608,6 @@ export const register: Register = (on, options) => {
 
     if (e.surface !== 'terminal') {
       const { Box, Button, Svg, Text } = $.ui.resolve(e)
-      const still = stillOf({ Button }, e.surface === 'desktop')
       const ring = (kind: Kind, name: string, check: Check, figure: string, isKnown = true) => {
         const used = isStale || !isKnown ? null : check.used
         return (
@@ -638,17 +639,17 @@ export const register: Register = (on, options) => {
       const sizes = await read($, disk)
       const split = (kind: 'cpu' | 'memory' | 'disk') => {
         const u = usage(kind, sample, health, sizes, sample.at)
-        return still(u.title,
-          <Box flexDirection="column" gap="sm" borderStyle="round">
+        return (
+          <Box key={u.title} flexDirection="column" gap="sm" borderStyle="round">
             {head(kind, u.title, u.figure, u.check.level)}
             <Svg source={stackSvg(u.bar)} alt={`${u.title}: ${u.figure}`} width={FILL_WIDTH} height={14} />
             {u.note === '' ? null : <Text dimColor>{u.note}</Text>}
             <Box flexDirection="column" gap="xs">{u.parts.map(p => row(p.name, p.color, p.name, p.figure))}</Box>
-          </Box>,
+          </Box>
         )
       }
-      const draw = graphs({ Box, Button, Svg, Text }, going($), { isPane: true, isDesktop: e.surface === 'desktop' })
-      const lists = await listing($, 'pane', PANE_SIZE)
+      const draw = graphs({ Box, Button, Svg, Text }, going($), { isPane: true })
+      const lists = await listing($, 'pane', fits(rows, 410, 66, 10))
       const agentsSection = () =>
         tracked.mine === null ? null : (
           <Box key="Agents" flexDirection="column" gap="md" borderStyle="round">
@@ -660,9 +661,9 @@ export const register: Register = (on, options) => {
       const list = (mark: Mark, title: string, all: Group[]) =>
         all.length === 0 ? null : (
           <Box key={title} flexDirection="column" gap="sm" borderStyle="round">
-            {still(`head-${title}`, head(mark, title, String(all.length)))}
+            {head(mark, title, String(all.length))}
             <Box flexDirection="column" gap="xs">
-              {all.slice(0, isOpen(title) ? all.length : FEW).map(g => still(`row-${g.id}`, row(g.id, null, g.name, `${gb(g.mem)} · ${ago(g.seconds)}`)))}
+              {all.slice(0, isOpen(title) ? all.length : FEW).map(g => row(g.id, null, g.name, `${gb(g.mem)} · ${ago(g.seconds)}`))}
               {all.length > FEW ? (
                 <Button key={`more-${title}`} plain label={isOpen(title) ? 'Show fewer' : `Show all ${all.length}`} onPress={() => flip(title)}>
                   <Box><Text dimColor>{isOpen(title) ? 'Show fewer' : `and ${all.length - FEW} more`}</Text></Box>
@@ -676,7 +677,8 @@ export const register: Register = (on, options) => {
       const simulators = () => {
         if (all === null) return list('phone', 'Simulators on', sample.sims)
         if (all.length === 0) return null
-        const first = firstOf(turned['pane-phones'] ?? 0, all.length, PANE_SIZE)
+        const size = fits(rows, 170, 46, 12)
+        const first = firstOf(turned['pane-phones'] ?? 0, all.length, size)
         const button = (key: string, label: string, words: string, color: 'error' | null, onPress: () => Promise<void>) => (
           <Button key={key} plain label={label} onPress={onPress}>
             <Box>{color === null ? <Text dimColor size="caption">{words}</Text> : <Text color={color} size="caption">{words}</Text>}</Box>
@@ -689,10 +691,10 @@ export const register: Register = (on, options) => {
           const about = [p.system, gb(p.bytes), ...(p.isOn ? ['on'] : []), ...(live === undefined ? [] : [`${gb(live.mem)} memory`])].join(' · ')
           return (
             <Box key={`sim-${p.id}`} alignItems="center" gap="sm">
-              <Box flexDirection="column" flexGrow={1} width={1}>{still(`sim-${p.id}`, <Box flexDirection="column">
+              <Box flexDirection="column" flexGrow={1} width={1}>
                 <Text wrap="truncate-end">{p.name}</Text>
                 <Text dimColor size="caption" wrap="truncate-end">{isAsked ? 'Delete its apps and data for good?' : about}</Text>
-              </Box>)}</Box>
+              </Box>
               <Box flexShrink={0} gap="sm">
                 {/* The yes stands beside where the first press was, so that a double click cannot delete. */}
                 {isAsked ? button(`sure-${p.id}`, `Delete ${p.name} for good`, 'Delete', 'error', () => phone($, 'delete', p)) : null}
@@ -706,46 +708,68 @@ export const register: Register = (on, options) => {
         }
         return (
           <Box key="Simulators" flexDirection="column" gap="sm" borderStyle="round">
-            {still('head-simulators', head('phone', 'Simulators', `${all.filter(p => p.isOn).length} on · ${gb(all.reduce((n, p) => n + p.bytes, 0))}`))}
-            {all.length > PANE_SIZE ? draw.pager('phones', first, all.length, lists) : null}
-            <Box flexDirection="column" gap="xs">{all.slice(first, first + PANE_SIZE).map(line)}</Box>
+            {head('phone', 'Simulators', `${all.filter(p => p.isOn).length} on · ${gb(all.reduce((n, p) => n + p.bytes, 0))}`)}
+            {all.length > size ? draw.pager('phones', first, all.length, { ...lists, size }) : null}
+            <Box flexDirection="column" gap="xs">{all.slice(first, first + size).map(line)}</Box>
+          </Box>
+        )
+      }
+
+      const tab = TABS[turned['pane-tab'] ?? 0] ?? 'Overview'
+      const go = async (to: Tab) => { await update($, pages, was => ({ ...was, 'pane-tab': TABS.indexOf(to) })) }
+      const hasPhones = all === null ? sample.sims.length > 0 : all.length > 0
+      const tabs = TABS.filter(t => t === tab || (t === 'Idle' ? sample.dormant.length > 0 : t !== 'Simulators' || hasPhones))
+      const overview = () => [
+        <Box key="glance" flexDirection="column" borderStyle="round">{glance({ Box, Button, Svg, Text }, tracked, { isOpen: false, flip: () => go('Chats'), isSteady: true, most: fits(rows, 534, 24, 12) })}</Box>,
+        <Box key="verdict" alignItems="center" gap="sm">
+          <Box flexShrink={0}><Svg source={badgeSvg(isStale ? null : BADGE[overall.capacity])} alt="" width={40} height={40} /></Box>
+          <Box flexDirection="column" flexGrow={1} width={1}>
+            <Text bold size="title">{isStale ? 'No recent reading' : overall.word}</Text>
+            <Text dimColor>{isStale ? 'These figures are old. Trying again every few seconds.' : overall.detail}</Text>
+          </Box>
+        </Box>,
+        <Box key="rings" flexDirection="column" gap="sm" borderStyle="round">
+          <Box gap="xs">
+            {ring('cpu', 'CPU', health.cpu, `${Math.round(sample.cpu)}%`)}
+            {ring('memory', 'Memory', health.memory, gb(sample.memUsed))}
+            {ring('heat', 'Heat', health.heat, health.heat.word, sample.heat !== null)}
+            {ring('disk', 'Storage free', health.storage, gb(sample.diskFree))}
+          </Box>
+          {health.heat.detail === '' ? null : <Text dimColor>{health.heat.detail}</Text>}
+        </Box>,
+        sample.stuck.length === 0 ? null : (
+          <Box key="stuck" flexDirection="column" gap="sm" borderStyle="round">
+            {head('alert', 'Possibly stuck', String(sample.stuck.length), 'warn')}
+            {sample.stuck.map(p => row(String(p.pid), null, nameOf(p.name), `busy for ${ago(p.seconds)}`))}
+          </Box>
+        ),
+        <Button key="ask" variant="primary" label="Ask Claude to look into it" onPress={() => ask($)} />,
+        sample.batteryC === null ? null : <Text key="battery" dimColor size="caption">{`Battery ${Math.round(sample.batteryC)}°C · updates every 30 seconds`}</Text>,
+      ]
+      const idle = () => {
+        const size = fits(rows, 170, 28, 20)
+        const first = firstOf(turned['pane-idle'] ?? 0, sample.dormant.length, size)
+        return (
+          <Box key="Dormant" flexDirection="column" gap="sm" borderStyle="round">
+            {head('chat', 'Dormant Claude chats', String(sample.dormant.length))}
+            {sample.dormant.length > size ? draw.pager('idle', first, sample.dormant.length, { ...lists, size }) : null}
+            <Box flexDirection="column" gap="xs">
+              {sample.dormant.slice(first, first + size).map(g => row(g.id, null, g.name, `${gb(g.mem)} · ${ago(g.seconds)}`))}
+            </Box>
           </Box>
         )
       }
 
       return (
         <Box flexDirection="column" gap="md">
-          <Box key="glance" flexDirection="column" borderStyle="round">{glance({ Box, Button, Svg, Text }, tracked, { ...newestOf, isSteady: true })}</Box>
-          {still('verdict', <Box alignItems="center" gap="sm">
-            <Box flexShrink={0}><Svg source={badgeSvg(isStale ? null : BADGE[overall.capacity])} alt="" width={40} height={40} /></Box>
-            <Box flexDirection="column" flexGrow={1} width={1}>
-              <Text bold size="title">{isStale ? 'No recent reading' : overall.word}</Text>
-              <Text dimColor>{isStale ? 'These figures are old. Trying again every few seconds.' : overall.detail}</Text>
-            </Box>
-          </Box>)}
-          {still('rings', <Box flexDirection="column" gap="sm" borderStyle="round">
-            <Box gap="xs">
-              {ring('cpu', 'CPU', health.cpu, `${Math.round(sample.cpu)}%`)}
-              {ring('memory', 'Memory', health.memory, gb(sample.memUsed))}
-              {ring('heat', 'Heat', health.heat, health.heat.word, sample.heat !== null)}
-              {ring('disk', 'Storage free', health.storage, gb(sample.diskFree))}
-            </Box>
-            {health.heat.detail === '' ? null : <Text dimColor>{health.heat.detail}</Text>}
-          </Box>)}
-          {agentsSection()}
-          {split('cpu')}
-          {split('memory')}
-          {split('disk')}
-          {sample.stuck.length === 0 ? null : still('stuck',
-            <Box flexDirection="column" gap="sm" borderStyle="round">
-              {head('alert', 'Possibly stuck', String(sample.stuck.length), 'warn')}
-              {sample.stuck.map(p => row(String(p.pid), null, nameOf(p.name), `busy for ${ago(p.seconds)}`))}
-            </Box>,
-          )}
-          {simulators()}
-          {list('chat', 'Dormant Claude chats', sample.dormant)}
-          <Button key="ask" variant="primary" label="Ask Claude to look into it" onPress={() => ask($)} />
-          {sample.batteryC === null ? null : still('battery', <Box><Text dimColor size="caption">{`Battery ${Math.round(sample.batteryC)}°C · updates every 30 seconds`}</Text></Box>)}
+          <Box key="tabs" gap="md" flexWrap="wrap">
+            {tabs.map(t => (
+              <Button key={`tab-${t}`} plain label={`Show ${t}`} onPress={() => go(t)}>
+                <Box><Text bold={t === tab} dimColor={t !== tab}>{t}</Text></Box>
+              </Button>
+            ))}
+          </Box>
+          {tab === 'Overview' ? overview() : tab === 'Chats' ? agentsSection() : tab === 'Mac' ? [split('cpu'), split('memory'), split('disk')] : tab === 'Idle' ? idle() : simulators()}
         </Box>
       )
     }
@@ -828,10 +852,5 @@ export const register: Register = (on, options) => {
         <Button key="ask" variant="primary" label="Ask Claude to look into it" onPress={() => ask($)} />
       </Box>
     )
-    }
-    paneTree = await whole()
-    paneKey = key
-
-    return paneTree
   })
 }

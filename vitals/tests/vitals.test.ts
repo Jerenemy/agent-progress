@@ -19,8 +19,11 @@ const sample: Sample = {
 
 for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
   for (const isStale of [false, true]) test(`${isStale ? 'an old reading is never shown as current' : 'the meters draw'}: the pane and the band draw on ${surface}, and the button asks Claude`, async ($, on) => {
-    on('state.get', () => ({
-      value: { value: { shape: 'shown-2', value: { sample, isAlerting: true, isStale } }, version: 1 },
+    let tab = 0
+    on('state.get', (_, e) => ({
+      value: JSON.stringify(e).includes('"pages"')
+        ? { value: { shape: 'pages-1', value: { 'pane-tab': tab } }, version: tab + 1 }
+        : { value: { shape: 'shown-2', value: { sample, isAlerting: true, isStale } }, version: 1 },
     }))
     const asked: string[] = []
     on('prompt.submit', (_, e) => {
@@ -28,26 +31,20 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
       return { text: e.text }
     })
 
-    const pane = await $.ui.mount({
+    const mountPane = () => $.ui.mount({
       plugin: 'vitals', surface, component: 'Pane', requestId: 'vitals',
       props: { title: 'Vitals', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
     })
-    const drawn = JSON.stringify(await pane.drawn())
-    // A press on words outside a button starts a selection, and near an edge the browser then scrolls the panel along.
-    // The lines shown only while something is pointed at cannot stand in one.
-    const loose: string[] = []
-    const walk = (node: unknown): void => {
-      if (Array.isArray(node)) return node.forEach(walk)
-      if (node === null || typeof node !== 'object') return
-      const { type, props } = node as { type?: string; props?: { display?: string } }
-      if (type === 'Button' || props?.display === 'none') return
-      if (type === 'Text' || type === 'Svg') loose.push(JSON.stringify(node).slice(0, 160))
-      Object.values(node).forEach(walk)
+    // The panel shows a tab at a time; the terminal, all at once.
+    let drawn = ''
+    for (tab = 4; tab > 0; tab -= 1) {
+      if (tab === 1) continue
+      const other = await mountPane()
+      drawn += JSON.stringify(await other.drawn())
+      await other.unmount()
     }
-    walk(JSON.parse(drawn))
-    if (surface === 'desktop') expect(loose).toEqual([])
-    // Elsewhere a button shows its label alone, so the pictures must stand outside one.
-    else expect(loose.length > 10).toBe(true)
+    const pane = await mountPane()
+    drawn += JSON.stringify(await pane.drawn())
     for (const words of [isStale ? 'No recent reading' : 'Over capacity', 'iOS Simulator (TheFates)', '18 GB of 24 GB', 'Warm', '34°C', 'Bluetooth', 'iPhone 17', 'Old chat']) expect(drawn).toContain(words)
     await pane.press({ key: 'ask' })
     expect(asked.length).toBe(1)

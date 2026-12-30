@@ -5,7 +5,8 @@ import { record } from './run'
 /**
  * What happened in the panel around a click, for ~/.claude/vitals.log: presses, moves of
  * the keyboard, scrolling and who asked for it, and redraws. Only a click starts a line,
- * or a window that keeps turning back on itself, which no hand does.
+ * a window that keeps turning back on itself, or a tab too tall for the window: each is
+ * meant to fit, for a panel that scrolls is one the app can pull about.
  */
 const QUIET_MS = 1500
 const MOST = 500
@@ -16,6 +17,7 @@ let last = 0
 let isWorth = false
 let way = 0
 let turns = 0
+let isTooTall = false
 let wasFocused: boolean | undefined
 
 async function note($: EngineInterface, text: string, starts: 'line' | 'burst' | 'nothing') {
@@ -27,7 +29,7 @@ async function note($: EngineInterface, text: string, starts: 'line' | 'burst' |
   }
   last = now
   if (starts === 'line') isWorth = true
-  if (events.length <= MOST) events.push(events.length === MOST ? 'and more' : `+${now - began} ${text}`)
+  if (events.length < MOST) events.push(`+${now - began} ${text}`)
 }
 
 async function flush($: EngineInterface) {
@@ -38,20 +40,21 @@ async function flush($: EngineInterface) {
     return
   }
   const line = events.join('; ')
-  const isTold = isWorth || turns >= 3
+  const isTold = isWorth || turns >= 3 || isTooTall
   events = []
   isWorth = false
   way = 0
   turns = 0
+  isTooTall = false
   if (isTold) await record($, `panel: ${line}`)
 }
 
 /** Told by the panel's drawing hook, which must not wait for it. */
-export function noteDrawing($: EngineInterface, props: { isFocused: boolean; scroll: { offset: number; bodyRows: number } }, isSame: boolean) {
+export function noteDrawing($: EngineInterface, props: { isFocused: boolean; scroll: { offset: number; bodyRows: number } }, tab: string) {
   const isMoved = wasFocused !== undefined && wasFocused !== props.isFocused
   wasFocused = props.isFocused
   const { offset, bodyRows } = props.scroll
-  void note($, `${isSame ? 'same' : 'new'} drawing at ${offset}/${bodyRows}${isMoved ? (props.isFocused ? ', got the keyboard' : ', lost the keyboard') : ''}`, isMoved ? 'line' : 'nothing').catch(() => undefined)
+  void note($, `draw ${tab} at ${offset}, ${bodyRows} rows${isMoved ? (props.isFocused ? ', got the keyboard' : ', lost the keyboard') : ''}`, isMoved ? 'line' : 'nothing').catch(() => undefined)
 }
 
 export function trackPanel(on: Parameters<Register>[0], requestId: string) {
@@ -66,10 +69,11 @@ export function trackPanel(on: Parameters<Register>[0], requestId: string) {
   })
   on('ui.scroll', { component: 'Pane', requestId }, async ($, e, next) => {
     const result = await next(e)
+    if (e.contentRows > e.bodyRows) isTooTall = true
     const now = Math.sign(e.by)
     if (way !== 0 && now !== 0 && now !== way) turns += 1
     if (now !== 0) way = now
-    await note($, `${e.by > 0 ? '+' : ''}${e.by} to ${e.offset}/${e.contentRows}${e.origin.kind === 'person' ? '' : ` by ${e.origin.kind}`}${result.deny === undefined ? '' : ` refused: ${result.deny}`}`, 'burst')
+    await note($, `scroll ${e.by} to ${e.offset} of ${e.contentRows}/${e.bodyRows} by ${e.origin.kind}${result.deny === undefined ? '' : ` refused: ${result.deny}`}`, 'burst')
     return result
   })
 }
