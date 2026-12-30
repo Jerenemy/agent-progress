@@ -21,7 +21,7 @@ export function complain($: EngineInterface, what: string, error: unknown) {
 }
 
 /** The version this code is, not the one on disk: a chat keeps what it loaded until it is reloaded. Raise it with plugin.json. */
-export const VERSION = '0.18.0'
+export const VERSION = '0.19.0'
 
 /**
  * Adds a line to ~/.claude/vitals.log. For a failure it adds how far the look at
@@ -43,7 +43,7 @@ if [ "$(wc -l <"$log")" -gt 2000 ]; then tail -n 1000 "$log" >"$log.$$" && mv "$
 export async function record($: EngineInterface, text: string, isFailure = false) {
   try {
     const home = (await $.session.info()).transcriptPath.split('/projects/')[0] ?? ''
-    const line = text.replace(/\s+/g, ' ').slice(0, 2500)
+    const line = text.replace(/\s+/g, ' ').slice(0, 20_000)
     await run($, ['/bin/bash', '-c', LOG_SCRIPT, 'bash', home, await $.session.id(), VERSION, line, isFailure ? 'failed' : ''], 5000)
   } catch (error) {
     $.ui.log(`vitals log: ${String(error)}`, { to: 'debug' })

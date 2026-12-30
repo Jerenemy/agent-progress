@@ -19,11 +19,8 @@ const sample: Sample = {
 
 for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
   for (const isStale of [false, true]) test(`${isStale ? 'an old reading is never shown as current' : 'the meters draw'}: the pane and the band draw on ${surface}, and the button asks Claude`, async ($, on) => {
-    let tab = 0
-    on('state.get', (_, e) => ({
-      value: JSON.stringify(e).includes('"pages"')
-        ? { value: { shape: 'pages-1', value: { 'pane-tab': tab } }, version: tab + 1 }
-        : { value: { shape: 'shown-2', value: { sample, isAlerting: true, isStale } }, version: 1 },
+    on('state.get', () => ({
+      value: { value: { shape: 'shown-2', value: { sample, isAlerting: true, isStale } }, version: 1 },
     }))
     const asked: string[] = []
     on('prompt.submit', (_, e) => {
@@ -31,20 +28,11 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
       return { text: e.text }
     })
 
-    const mountPane = () => $.ui.mount({
+    const pane = await $.ui.mount({
       plugin: 'vitals', surface, component: 'Pane', requestId: 'vitals',
       props: { title: 'Vitals', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
     })
-    // The panel shows a tab at a time; the terminal, all at once.
-    let drawn = ''
-    for (tab = 4; tab > 0; tab -= 1) {
-      if (tab === 1) continue
-      const other = await mountPane()
-      drawn += JSON.stringify(await other.drawn())
-      await other.unmount()
-    }
-    const pane = await mountPane()
-    drawn += JSON.stringify(await pane.drawn())
+    const drawn = JSON.stringify(await pane.drawn())
     for (const words of [isStale ? 'No recent reading' : 'Over capacity', 'iOS Simulator (TheFates)', '18 GB of 24 GB', 'Warm', '34°C', 'Bluetooth', 'iPhone 17', 'Old chat']) expect(drawn).toContain(words)
     await pane.press({ key: 'ask' })
     expect(asked.length).toBe(1)

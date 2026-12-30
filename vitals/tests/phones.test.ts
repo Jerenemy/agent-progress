@@ -57,7 +57,6 @@ test('a simulator is turned off at one press, and deleted only after a yes', asy
   })
   const drawn = async () => JSON.stringify(await pane.drawn())
   expect(logged.filter(l => l.startsWith('LOG'))).toEqual([])
-  await pane.press({ key: 'tab-Simulators' })
   expect(await drawn()).toContain('1 on · 8.0 GB')
 
   await pane.press({ key: `sim-act-${id(3)}` })
@@ -83,6 +82,6 @@ test('a simulator is turned off at one press, and deleted only after a yes', asy
   for (let i = 0; i < 8; i += 1) await clock.advance(1500)
   const line = logged.find(l => l.includes('panel:')) ?? ''
   expect(line).toContain(`press sim-act-${id(3)}`)
-  expect(line).toContain('draw Simulators at 0, 40 rows')
+  expect(line).toContain('new drawing at 0/40')
   await pane.unmount()
 })
