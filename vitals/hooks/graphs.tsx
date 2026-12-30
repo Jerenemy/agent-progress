@@ -5,6 +5,7 @@ import { chatState, how } from './agents'
 import { isSide, plainTitle } from './chats'
 import { FILL_WIDTH, SHADES, dotSvg, iconSvg, lineSvg, markSvg, stackSvg } from './meter'
 import type { Mark } from './meter'
+import { stillOf } from './still'
 import { canStop } from './stop'
 import { everything, kinds } from './tokens'
 import { add, compact, money, running, span, spendOf, tokens } from './track'
@@ -43,7 +44,7 @@ export type Go = { chat: (host: string) => Promise<void>; agents: () => Promise<
  * keeps one quiet line under its heading, and the line pointed at speaks in it: the app
  * prints a floating tooltip there over the lines above, with nothing behind it.
  */
-export type Place = { isPane?: boolean }
+export type Place = { isPane?: boolean; isDesktop?: boolean }
 
 /**
  * Which lines of a long list to draw. The app has all of a panel drawn again at each line it scrolls, so a long
@@ -63,7 +64,8 @@ export type Listing = {
 export const firstOf = (from: number, total: number, size: number) => Math.max(0, Math.min(from, total - size))
 
 /** Every list in the mod is these same lines: a sign, a name, a bar and a figure. */
-export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>, 'Box' | 'Button' | 'Svg' | 'Text'>, go: Go, { isPane = false }: Place = {}) {
+export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>, 'Box' | 'Button' | 'Svg' | 'Text'>, go: Go, { isPane = false, isDesktop = false }: Place = {}) {
+  const still = stillOf({ Button }, isPane && isDesktop)
   const speaks = (key: string) => ({ scope: `line-${key}`.slice(0, 64), backgroundColor: 'userMessageBackground' as const })
   /** The quiet line of the side panel, kept at one height so that nothing moves. */
   const hint = (lines: { key: string; more: string[] }[]): RenderElement | null =>
@@ -92,7 +94,7 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
         {cost === undefined ? null : <Box flexShrink={0} width="11%" justifyContent="flex-end"><Text tabular>{cost}</Text></Box>}
       </Box>
     )
-    const pressable = onPress === undefined ? line : <Button key={`go-${key}`} plain label={name} onPress={onPress}>{line}</Button>
+    const pressable = onPress === undefined ? still(`line-${key}`, line) : <Button key={`go-${key}`} plain label={name} onPress={onPress}>{line}</Button>
     const hover = isPane && more.length > 0 ? { hover: speaks(key) } : {}
     if (end === undefined) return <Box key={`line-${key}`} flexDirection="column" {...hover}>{pressable}</Box>
 
@@ -117,7 +119,7 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
     }
     return (
       <Box key={`pager-${list}`} alignItems="center" gap="xs">
-        <Text dimColor size="caption" tabular>{`${first + 1}–${Math.min(total, first + size)} of ${total}`}</Text>
+        {still(`count-${list}`, <Box><Text dimColor size="caption" tabular>{`${first + 1}–${Math.min(total, first + size)} of ${total}`}</Text></Box>)}
         {arrow('prev')}
         {arrow('next')}
       </Box>
@@ -132,14 +134,18 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
       </Button>
     )
 
-  const head = (mark: Mark, title: string, figure: string, more: RenderElement | null = null): RenderElement => (
+  const head = (mark: Mark, title: string, figure: string, more: RenderElement | null = null): RenderElement => {
+    const line = (
     <Box key={`head-${title}`} alignItems="center" gap="xs">
       <Box flexShrink={0}><Svg source={iconSvg(mark)} alt="" width={18} height={18} /></Box>
       <Box flexGrow={1} width={1}><Text bold wrap="truncate-end">{title}</Text></Box>
       {more === null ? null : <Box flexShrink={0}>{more}</Box>}
       <Box flexShrink={0}><Text bold tabular>{figure}</Text></Box>
     </Box>
-  )
+    )
+
+    return more === null ? still(`head-${title}`, line) : line
+  }
 
   /** All tokens of all open chats, split by kind. */
   const kindsOf = (v: View): RenderElement => {
@@ -155,7 +161,7 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
         {head('tokens', 'Tokens', both(sum, all.usd))}
         {hint([{ key: 'kinds', more: shares }])}
         <Box key="line-kinds" flexDirection="column" gap="xs" {...(isPane ? { hover: speaks('kinds') } : {})}>
-          <Svg
+          {still('kinds', <Box flexDirection="column" gap="xs"><Svg
             source={stackSvg(parts.map((p, i) => ({ share: sum === 0 ? 0 : (p.count / sum) * 100, color: SHADES.tokens[i] ?? INK })))}
             alt={parts.map(p => `${p.name} ${compact(p.count)}`).join(', ')} width={FILL_WIDTH} height={14}
           />
@@ -166,7 +172,7 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
                 <Text dimColor size="caption" tabular>{`${p.name} ${compact(p.count)}`}</Text>
               </Box>
             ))}
-          </Box>
+          </Box></Box>)}
         </Box>
       </Box>
     )
@@ -212,7 +218,7 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
           // Where pages turn, both headings stay on every page, so that each page is as tall as the last.
           rows.length === 0 || (!isPaged && !rows.some(x => page.has(x))) ? null : (
             <Box key={`chats-${list}`} flexDirection="column" gap="xs" {...(list === 'side' && isPane ? { marginTop: 'sm' as const } : {})}>
-              {hasSide ? <Text bold dimColor size="caption">{`${list === 'main' ? 'Main chats' : 'Side chats (/btw)'} · ${rows.length}`}</Text> : null}
+              {hasSide ? still(`group-${list}`, <Box><Text bold dimColor size="caption">{`${list === 'main' ? 'Main chats' : 'Side chats (/btw)'} · ${rows.length}`}</Text></Box>) : null}
               {rows.filter(x => page.has(x)).map(({ c, total, usd, agents }) =>
                 bar({
                   key: c.id, sign: markSvg(c.isWaiting ? 'waiting' : isActive(c) ? 'running' : 'idle'), name: name(c),
@@ -251,7 +257,7 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
       <Box key="list-agents" flexDirection="column" gap="xs">
         {head('agents', 'Subagents', both(rows.reduce((n, a) => n + tokens(spendOf(a)), 0), rows.reduce((n, a) => n + spendOf(a).usd, 0)), rest('agents', rows.length, listing))}
         {isPaged && isPane ? pager('agents', first, rows.length, listing) : null}
-        {rows.length === 0 ? <Text dimColor size="caption">None yet</Text> : null}
+        {rows.length === 0 ? still('none', <Box><Text dimColor size="caption">None yet</Text></Box>) : null}
         {rows.length === 0 ? null : hint(shown.map(a => ({ key: a.id, more: about(a) })))}
         {shown.map(a =>
           bar({

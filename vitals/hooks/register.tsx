@@ -14,6 +14,7 @@ import { noteDrawing, trackPanel } from './panel'
 import { handlePhone, listPhones } from './phones'
 import { compact, running, spendOf, tokens } from './track'
 import { complain, run } from './run'
+import { stillOf } from './still'
 import { stopChats } from './stop'
 import { DISK_SCRIPT, isOld, parseDisk, usage } from './usage'
 import type { Part } from './usage'
@@ -590,7 +591,7 @@ export const register: Register = (on, options) => {
     const whole = async (): Promise<RenderElement> => {
     const isOpen = (list: string) => turned[`more-${list}`] === 1
     const flip = async (list: string) => { await update($, pages, was => ({ ...was, [`more-${list}`]: was[`more-${list}`] === 1 ? 0 : 1 })) }
-    const newestOf = { isOpen: isOpen('glance'), flip: () => flip('glance') }
+    const newestOf = { isOpen: isOpen('glance'), flip: () => flip('glance'), isDesktop: e.surface === 'desktop' }
     if (now === 'widget' && e.surface !== 'terminal') {
       const { Box, Button, Svg, Text } = $.ui.resolve(e)
       return glance({ Box, Button, Svg, Text }, tracked, newestOf)
@@ -605,6 +606,7 @@ export const register: Register = (on, options) => {
 
     if (e.surface !== 'terminal') {
       const { Box, Button, Svg, Text } = $.ui.resolve(e)
+      const still = stillOf({ Button }, e.surface === 'desktop')
       const ring = (kind: Kind, name: string, check: Check, figure: string, isKnown = true) => {
         const used = isStale || !isKnown ? null : check.used
         return (
@@ -636,16 +638,16 @@ export const register: Register = (on, options) => {
       const sizes = await read($, disk)
       const split = (kind: 'cpu' | 'memory' | 'disk') => {
         const u = usage(kind, sample, health, sizes, sample.at)
-        return (
-          <Box key={u.title} flexDirection="column" gap="sm" borderStyle="round">
+        return still(u.title,
+          <Box flexDirection="column" gap="sm" borderStyle="round">
             {head(kind, u.title, u.figure, u.check.level)}
             <Svg source={stackSvg(u.bar)} alt={`${u.title}: ${u.figure}`} width={FILL_WIDTH} height={14} />
             {u.note === '' ? null : <Text dimColor>{u.note}</Text>}
             <Box flexDirection="column" gap="xs">{u.parts.map(p => row(p.name, p.color, p.name, p.figure))}</Box>
-          </Box>
+          </Box>,
         )
       }
-      const draw = graphs({ Box, Button, Svg, Text }, going($), { isPane: true })
+      const draw = graphs({ Box, Button, Svg, Text }, going($), { isPane: true, isDesktop: e.surface === 'desktop' })
       const lists = await listing($, 'pane', PANE_SIZE)
       const agentsSection = () =>
         tracked.mine === null ? null : (
@@ -658,9 +660,9 @@ export const register: Register = (on, options) => {
       const list = (mark: Mark, title: string, all: Group[]) =>
         all.length === 0 ? null : (
           <Box key={title} flexDirection="column" gap="sm" borderStyle="round">
-            {head(mark, title, String(all.length))}
+            {still(`head-${title}`, head(mark, title, String(all.length)))}
             <Box flexDirection="column" gap="xs">
-              {all.slice(0, isOpen(title) ? all.length : FEW).map(g => row(g.id, null, g.name, `${gb(g.mem)} · ${ago(g.seconds)}`))}
+              {all.slice(0, isOpen(title) ? all.length : FEW).map(g => still(`row-${g.id}`, row(g.id, null, g.name, `${gb(g.mem)} · ${ago(g.seconds)}`)))}
               {all.length > FEW ? (
                 <Button key={`more-${title}`} plain label={isOpen(title) ? 'Show fewer' : `Show all ${all.length}`} onPress={() => flip(title)}>
                   <Box><Text dimColor>{isOpen(title) ? 'Show fewer' : `and ${all.length - FEW} more`}</Text></Box>
@@ -687,10 +689,10 @@ export const register: Register = (on, options) => {
           const about = [p.system, gb(p.bytes), ...(p.isOn ? ['on'] : []), ...(live === undefined ? [] : [`${gb(live.mem)} memory`])].join(' · ')
           return (
             <Box key={`sim-${p.id}`} alignItems="center" gap="sm">
-              <Box flexDirection="column" flexGrow={1} width={1}>
+              <Box flexDirection="column" flexGrow={1} width={1}>{still(`sim-${p.id}`, <Box flexDirection="column">
                 <Text wrap="truncate-end">{p.name}</Text>
                 <Text dimColor size="caption" wrap="truncate-end">{isAsked ? 'Delete its apps and data for good?' : about}</Text>
-              </Box>
+              </Box>)}</Box>
               <Box flexShrink={0} gap="sm">
                 {/* The yes stands beside where the first press was, so that a double click cannot delete. */}
                 {isAsked ? button(`sure-${p.id}`, `Delete ${p.name} for good`, 'Delete', 'error', () => phone($, 'delete', p)) : null}
@@ -704,7 +706,7 @@ export const register: Register = (on, options) => {
         }
         return (
           <Box key="Simulators" flexDirection="column" gap="sm" borderStyle="round">
-            {head('phone', 'Simulators', `${all.filter(p => p.isOn).length} on · ${gb(all.reduce((n, p) => n + p.bytes, 0))}`)}
+            {still('head-simulators', head('phone', 'Simulators', `${all.filter(p => p.isOn).length} on · ${gb(all.reduce((n, p) => n + p.bytes, 0))}`))}
             {all.length > PANE_SIZE ? draw.pager('phones', first, all.length, lists) : null}
             <Box flexDirection="column" gap="xs">{all.slice(first, first + PANE_SIZE).map(line)}</Box>
           </Box>
@@ -714,14 +716,14 @@ export const register: Register = (on, options) => {
       return (
         <Box flexDirection="column" gap="md">
           <Box key="glance" flexDirection="column" borderStyle="round">{glance({ Box, Button, Svg, Text }, tracked, { ...newestOf, isSteady: true })}</Box>
-          <Box alignItems="center" gap="sm">
+          {still('verdict', <Box alignItems="center" gap="sm">
             <Box flexShrink={0}><Svg source={badgeSvg(isStale ? null : BADGE[overall.capacity])} alt="" width={40} height={40} /></Box>
             <Box flexDirection="column" flexGrow={1} width={1}>
               <Text bold size="title">{isStale ? 'No recent reading' : overall.word}</Text>
               <Text dimColor>{isStale ? 'These figures are old. Trying again every few seconds.' : overall.detail}</Text>
             </Box>
-          </Box>
-          <Box flexDirection="column" gap="sm" borderStyle="round">
+          </Box>)}
+          {still('rings', <Box flexDirection="column" gap="sm" borderStyle="round">
             <Box gap="xs">
               {ring('cpu', 'CPU', health.cpu, `${Math.round(sample.cpu)}%`)}
               {ring('memory', 'Memory', health.memory, gb(sample.memUsed))}
@@ -729,21 +731,21 @@ export const register: Register = (on, options) => {
               {ring('disk', 'Storage free', health.storage, gb(sample.diskFree))}
             </Box>
             {health.heat.detail === '' ? null : <Text dimColor>{health.heat.detail}</Text>}
-          </Box>
+          </Box>)}
           {agentsSection()}
           {split('cpu')}
           {split('memory')}
           {split('disk')}
-          {sample.stuck.length === 0 ? null : (
+          {sample.stuck.length === 0 ? null : still('stuck',
             <Box flexDirection="column" gap="sm" borderStyle="round">
               {head('alert', 'Possibly stuck', String(sample.stuck.length), 'warn')}
               {sample.stuck.map(p => row(String(p.pid), null, nameOf(p.name), `busy for ${ago(p.seconds)}`))}
-            </Box>
+            </Box>,
           )}
           {simulators()}
           {list('chat', 'Dormant Claude chats', sample.dormant)}
           <Button key="ask" variant="primary" label="Ask Claude to look into it" onPress={() => ask($)} />
-          {sample.batteryC === null ? null : <Text dimColor size="caption">{`Battery ${Math.round(sample.batteryC)}°C · updates every 30 seconds`}</Text>}
+          {sample.batteryC === null ? null : still('battery', <Box><Text dimColor size="caption">{`Battery ${Math.round(sample.batteryC)}°C · updates every 30 seconds`}</Text></Box>)}
         </Box>
       )
     }

@@ -33,6 +33,21 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
       props: { title: 'Vitals', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
     })
     const drawn = JSON.stringify(await pane.drawn())
+    // A press on words outside a button starts a selection, and near an edge the browser then scrolls the panel along.
+    // The lines shown only while something is pointed at cannot stand in one.
+    const loose: string[] = []
+    const walk = (node: unknown): void => {
+      if (Array.isArray(node)) return node.forEach(walk)
+      if (node === null || typeof node !== 'object') return
+      const { type, props } = node as { type?: string; props?: { display?: string } }
+      if (type === 'Button' || props?.display === 'none') return
+      if (type === 'Text' || type === 'Svg') loose.push(JSON.stringify(node).slice(0, 160))
+      Object.values(node).forEach(walk)
+    }
+    walk(JSON.parse(drawn))
+    if (surface === 'desktop') expect(loose).toEqual([])
+    // Elsewhere a button shows its label alone, so the pictures must stand outside one.
+    else expect(loose.length > 10).toBe(true)
     for (const words of [isStale ? 'No recent reading' : 'Over capacity', 'iOS Simulator (TheFates)', '18 GB of 24 GB', 'Warm', '34°C', 'Bluetooth', 'iPhone 17', 'Old chat']) expect(drawn).toContain(words)
     await pane.press({ key: 'ask' })
     expect(asked.length).toBe(1)
