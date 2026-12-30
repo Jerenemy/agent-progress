@@ -51,10 +51,13 @@ export type Shown = { sample: Sample | null; isAlerting: boolean; isStale: boole
 /** How much the usual large folders hold, in bytes, largest first. */
 export type Disk = { at: number; parts: { name: string; bytes: number }[] }
 
+/** One simulator, on or off; `bytes` is what its apps and data hold. */
+export type Phone = { id: string; name: string; system: string; isOn: boolean; bytes: number }
+
 /** Which meter is open above the row, and the reading it was opened on. */
 export type Open = { kind: 'cpu' | 'memory' | 'heat' | 'disk' | 'agents' | 'chats' | 'all' | null; at: number; /** The button pressed last: it keeps the focus, and the app would show its tooltip again at every redraw. */ last?: string }
 
-/** The first line shown of each list that is longer than its page, by place and list; `more-<list>` is 1 where the rest was asked for. */
+/** The first line shown of each list that is longer than its page, by place and list; `more-<list>` is 1 where the rest was asked for, `ask-<simulator>` where its deletion waits for a yes, `busy-<simulator>` while it is worked on. */
 export type Pages = Record<string, number>
 
 export type Spend = { input: number; output: number; cacheRead: number; cacheWrite: number; usd: number }
@@ -115,6 +118,7 @@ declare module 'claude-code' {
       expanded: Shaped<Open>
       pages: Shaped<Pages>
       disk: Shaped<Disk | null>
+      phones: Shaped<Phone[] | null>
       agents: Shaped<View>
     }
   }

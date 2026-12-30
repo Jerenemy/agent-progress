@@ -266,5 +266,5 @@ export function graphs({ Box, Button, Svg, Text }: Pick<ElementTable<'desktop'>,
     )
   }
 
-  return { bar, head, kindsOf, chats, agents }
+  return { bar, head, pager, kindsOf, chats, agents }
 }

@@ -1,15 +1,17 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement } from 'claude-code'
 
-import type { App, Chat, Check, Disk, Group, Level, Open, Pages, Sample, Shown, View } from '../types'
+import type { App, Chat, Check, Disk, Group, Level, Open, Pages, Phone, Sample, Shown, View } from '../types'
 import { SCRIPT, ago, assess, gb, label, nameOf, parse, request, verdict, worst } from './health'
 import { activity, chatState, figures, headline, how, othersText, refresh, reread, startAgents, trackAgents } from './agents'
 import { isSide, plainTitle } from './chats'
 import { glance } from './glance'
-import { graphs } from './graphs'
+import { firstOf, graphs } from './graphs'
 import type { Go, Listing } from './graphs'
 import { BAR, FILL_WIDTH, agentsIconSvg, badgeSvg, barSvg, dotSvg, iconSvg, piecesSvg, ringSvg, stackSvg } from './meter'
 import type { Kind, Mark } from './meter'
+import { noteDrawing, trackPanel } from './panel'
+import { handlePhone, listPhones } from './phones'
 import { compact, running, spendOf, tokens } from './track'
 import { complain, run } from './run'
 import { stopChats } from './stop'
@@ -27,6 +29,7 @@ const probe = atom({ plugin: 'vitals', key: 'probe' } as const, 0 as number, { s
 const expanded = atom({ plugin: 'vitals', key: 'expanded' } as const, { kind: null, at: 0 } as Open, { shape: 'expanded-2' })
 const pages = atom({ plugin: 'vitals', key: 'pages' } as const, {} as Pages, { shape: 'pages-1' })
 const disk = atom({ plugin: 'vitals', key: 'disk' } as const, null as Disk | null, { shape: 'disk-1' })
+const phones = atom({ plugin: 'vitals', key: 'phones' } as const, null as Phone[] | null, { shape: 'phones-1' })
 const agentsView = atom({ plugin: 'vitals', key: 'agents' } as const, { now: 0, mine: null, chats: [], tokens: {} } as View, { shape: 'agents-3' })
 
 /**
@@ -131,6 +134,7 @@ function watch($: EngineInterface) {
   // On a timer, since a drawing hook, which may be what starts this, cannot write.
   $.clock.after(0, () => void look($))
   $.clock.every(LOOK_MS, () => void look($))
+  $.clock.every(LOOK_MS, () => void readPhones($).catch(error => complain($, 'vitals simulators', error)))
 }
 
 const battery = (s: Sample) => (s.batteryC === null ? 'no temperature' : `battery ${Math.round(s.batteryC)}°C`)
@@ -197,6 +201,38 @@ async function measureDisk($: EngineInterface) {
   } catch (error) {
     complain($, 'vitals', error)
   }
+}
+
+const PHONES_MS = 60_000
+let phonesAt = 0
+
+/** The simulators, read only while the panel shows them. */
+async function readPhones($: EngineInterface, isNow = false) {
+  const now = await $.clock.now()
+  if (!isNow && (Math.abs(now - phonesAt) < PHONES_MS || !(await $.ui.panes()).some(p => p.id === PANE && p.isShown))) return
+  phonesAt = now
+  const all = await listPhones($)
+  await update($, phones, () => all)
+}
+
+/** One flag of one simulator; asking about one takes the question off any other. */
+async function mark($: EngineInterface, key: string, isSet: boolean) {
+  await update($, pages, was => {
+    const rest = Object.entries(was).filter(([k]) => k !== key && !k.startsWith('ask-'))
+    return { ...Object.fromEntries(rest), ...(isSet ? { [key]: 1 } : {}) }
+  })
+}
+
+async function phone($: EngineInterface, what: 'off' | 'delete', which: Phone) {
+  await mark($, `busy-${which.id}`, true)
+  soon($, async () => {
+    try {
+      await handlePhone($, what, which)
+      await readPhones($, true)
+    } finally {
+      await mark($, `busy-${which.id}`, false)
+    }
+  })
 }
 
 /** Opens one meter's card above the row; a second press on it closes it. */
@@ -291,6 +327,7 @@ async function ask($: EngineInterface) {
 
 export const register: Register = (on, options) => {
   trackAgents(on, options)
+  trackPanel(on, PANE)
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'vitals', description: 'Show how this Mac, this chat and your subagents are doing' })
@@ -532,6 +569,7 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     drawnProbe = await read($, probe)
+    noteDrawing($, e.props)
     const now: Seat = e.props.placement === 'widget' ? 'widget' : 'dock'
     if (seat !== now) {
       const isMoved = seat !== undefined
@@ -623,6 +661,47 @@ export const register: Register = (on, options) => {
           </Box>
         )
 
+      const all = await read($, phones)
+      const simulators = () => {
+        if (all === null) return list('phone', 'Simulators on', sample.sims)
+        if (all.length === 0) return null
+        const first = firstOf(turned['pane-phones'] ?? 0, all.length, PANE_SIZE)
+        const button = (key: string, label: string, words: string, color: 'error' | null, onPress: () => Promise<void>) => (
+          <Button key={key} plain label={label} onPress={onPress}>
+            <Box>{color === null ? <Text dimColor size="caption">{words}</Text> : <Text color={color} size="caption">{words}</Text>}</Box>
+          </Button>
+        )
+        const line = (p: Phone) => {
+          const isAsked = turned[`ask-${p.id}`] === 1
+          const isBusy = turned[`busy-${p.id}`] === 1
+          const live = sample.sims.find(g => g.id === p.id)
+          const about = [p.system, gb(p.bytes), ...(p.isOn ? ['on'] : []), ...(live === undefined ? [] : [`${gb(live.mem)} memory`])].join(' · ')
+          return (
+            <Box key={`sim-${p.id}`} alignItems="center" gap="sm">
+              <Box flexDirection="column" flexGrow={1} width={1}>
+                <Text wrap="truncate-end">{p.name}</Text>
+                <Text dimColor size="caption" wrap="truncate-end">{isAsked ? 'Delete its apps and data for good?' : about}</Text>
+              </Box>
+              <Box flexShrink={0} gap="sm">
+                {/* The yes stands beside where the first press was, so that a double click cannot delete. */}
+                {isAsked ? button(`sure-${p.id}`, `Delete ${p.name} for good`, 'Delete', 'error', () => phone($, 'delete', p)) : null}
+                {isBusy ? <Text dimColor size="caption">Working…</Text>
+                  : isAsked ? button(`sim-act-${p.id}`, `Keep ${p.name}`, 'Keep', null, () => mark($, `ask-${p.id}`, false))
+                  : p.isOn ? button(`sim-act-${p.id}`, `Turn off ${p.name}`, 'Turn off', null, () => phone($, 'off', p))
+                  : button(`sim-act-${p.id}`, `Delete ${p.name}`, 'Delete', null, () => mark($, `ask-${p.id}`, true))}
+              </Box>
+            </Box>
+          )
+        }
+        return (
+          <Box key="Simulators" flexDirection="column" gap="sm" borderStyle="round">
+            {head('phone', 'Simulators', `${all.filter(p => p.isOn).length} on · ${gb(all.reduce((n, p) => n + p.bytes, 0))}`)}
+            {all.length > PANE_SIZE ? draw.pager('phones', first, all.length, lists) : null}
+            <Box flexDirection="column" gap="xs">{all.slice(first, first + PANE_SIZE).map(line)}</Box>
+          </Box>
+        )
+      }
+
       return (
         <Box flexDirection="column" gap="md">
           <Box key="glance" flexDirection="column" borderStyle="round">{glance({ Box, Button, Svg, Text }, tracked, { ...newestOf, isSteady: true })}</Box>
@@ -652,7 +731,7 @@ export const register: Register = (on, options) => {
               {sample.stuck.map(p => row(String(p.pid), null, nameOf(p.name), `busy for ${ago(p.seconds)}`))}
             </Box>
           )}
-          {list('phone', 'Simulators on', sample.sims)}
+          {simulators()}
           {list('chat', 'Dormant Claude chats', sample.dormant)}
           <Button key="ask" variant="primary" label="Ask Claude to look into it" onPress={() => ask($)} />
           {sample.batteryC === null ? null : <Text dimColor size="caption">{`Battery ${Math.round(sample.batteryC)}°C · updates every 30 seconds`}</Text>}
